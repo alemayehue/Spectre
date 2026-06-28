@@ -1,0 +1,6 @@
+typer
+rich
+anthropic
+python-dotenv
+pydantic
+gitpython
