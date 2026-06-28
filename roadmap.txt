@@ -1,0 +1,124 @@
+The Clean Roadmap
+Month 1 — The Horror Show
+
+Goal: one command that makes someone screenshot their terminal and post it.
+
+spectre ready CLI command with Typer
+Gitleaks subprocess integration, JSON output parsed into findings
+Semgrep subprocess with a curated ruleset (OWASP top 10 for JS/Python/TS)
+Rich-formatted output: color-coded severity, file paths, line numbers
+Ghost Diff view: before/after with plain-English "why this is dangerous"
+Nothing auto-fixes yet — find and show only
+Deliverable: someone runs it on a real Cursor project and finds something real
+
+Month 2 — The Fix
+
+Goal: go from "shows problems" to "solves problems safely"
+
+Auto-remediation engine: secrets → encrypted vault file, code rewritten to process.env / os.environ
+.env.example auto-generation
+.spectrerules generation (static template tuned to findings)
+Confidence scoring: HIGH fixes silently, MEDIUM pauses and explains
+spectre undo via pre-fix snapshots
+Git pre-commit hook that blocks secrets in staged files
+Deliverable: a complete spectre ready that a non-technical founder can trust
+
+Month 3 — The AI Layer
+
+Goal: the "wow" demo moment
+
+Claude API integration via Anthropic SDK
+On any finding, user hits a key and gets a streamed plain-English explanation
+Explanation includes: what the vulnerability is, what an attacker does with it, exact code to paste into Cursor to fix it
+Basic local SQLite scan history — track findings across runs, show delta ("2 new secrets since last scan")
+Static Hallucination Map v0: a manually curated JSON file of known AI model failure patterns, ships with the binary, used to annotate findings ("This pattern is commonly introduced by Cursor + Express.js")
+Deliverable: a demo video that converts on X
+
+Month 4 — Shield Alpha
+
+Goal: catch the Enrichlead problem
+
+spectre launch command skeleton
+OWASP ZAP subprocess integration in headless mode
+Vector 1 (Free Rider / IDOR) and Vector 2 (Ghost Admin) only — don't try all 5 yet
+Plain-English Launch Report generated from ZAP JSON output
+Go/No-Go verdict at the top
+Deliverable: one documented case of catching a real vulnerability before launch
+
+Month 5 — Polish + Public
+
+Goal: something you're proud to put in front of strangers
+
+Textual TUI dashboard replacing pure Rich output — scan progress, live findings stream, findings detail panel
+Spectre-Hardened badge generation (simple signed JSON for now)
+Homebrew tap for easy install (brew install spectre-dev/tap/spectre)
+Basic landing page at spectre.dev
+Deliverable: Product Hunt ready, Cursor Discord launch
+
+Month 6+ — Watch + Monetization
+
+Goal: first dollar
+
+spectre live skeleton: secret exposure scanning via hash-matching against GitHub/Pastebin
+AI token burn monitoring (simple threshold alerting on OpenAI/Anthropic usage logs)
+Weekly Quiet Report via email (Resend API, free tier)
+Stripe billing integration for Pro tier
+Air-Gap mode toggle (no outbound except Hallucination Map updates)
+Hallucination Map backend: Supabase, anonymous telemetry opt-in, 24hr update push
+
+
+Bill of Materials
+Core CLI & TUI
+
+typer — CLI framework
+rich — terminal formatting, Ghost Diff output
+textual — TUI dashboard (Month 5)
+
+Security Sensors
+
+gitleaks — binary, subprocess call, secret detection
+semgrep — pip installable, static analysis
+osv-scanner — binary, subprocess, package CVE checking
+gitpython — pre-commit hook integration
+
+AI Layer
+
+anthropic — Claude API SDK for finding explanations
+python-dotenv — env var handling in Spectre itself
+
+Data & Storage
+
+sqlite3 — stdlib, scan history and findings
+cryptography — vault encryption (Fernet is fine for v1)
+pydantic — data models for findings, scan results
+
+Dynamic Testing (Month 4)
+
+OWASP ZAP — binary, headless subprocess via zaproxy Python API
+localstack — Docker, isolated sandbox for Shield testing
+
+Distribution & Monitoring
+
+packaging + pyproject.toml — proper Python package structure
+httpx — async HTTP for Hallucination Map updates and Watch features
+resend — Weekly Quiet Report emails (Month 6)
+stripe — billing (Month 6)
+
+Infrastructure (Month 6)
+
+Supabase — Hallucination Map backend, free tier
+Cloudflare Workers — CDN for map update distribution
+GitHub Actions — CI/CD, free tier
+
+One-Time Setup
+
+Stripe Atlas — $500, Delaware C-Corp formation
+Apple Developer Program — $99/year, macOS code signing
+spectre.dev domain — ~$15/year
+RunPod GPU rental — $200-500 one-time, if you fine-tune Phi-4-Mini later (defer this entirely until you have users)
+
+
+What to do this week specifically
+✅ Day 1-2: pip install typer rich gitleaks semgrep and get a spectre ready command that runs Gitleaks on a target directory and prints raw JSON to the terminal. Ugly is fine. Just get the pipeline working end to end.
+Day 3-4: Build the Rich formatter. This is where you spend real time. Color, layout, severity badges, file paths with line numbers. Make it look like something a senior security engineer would be proud of.
+Day 5-7: Add Semgrep with a basic ruleset, merge findings from both tools into one unified output, deduplicate overlaps. By end of week you have something real.
