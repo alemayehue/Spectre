@@ -14,13 +14,14 @@ from spectre.vault import (
     restore_snapshot,
     write_gitleaksignore
 )
+from spectre.ai import explain_finding
 
 app = typer.Typer()
 console = Console()
 
 
-@app.command()
-def scan(path: str = typer.Option(".", "--path", "-p", help="Path to your project")):
+@app.command(name="ready")
+def scan_ready(path: str = typer.Option(".", "--path", "-p", help="Path to your project")):
     findings_gitleaks = run_gitleaks(path)
     findings_semgrep = run_semgrep(path)
 
@@ -84,6 +85,17 @@ def scan(path: str = typer.Option(".", "--path", "-p", help="Path to your projec
         console.print(f"  [dim yellow]WHY: {explanation}[/dim yellow]\n")
 
     console.print(f"\n[bold yellow]⚠ You were {total * 3} minutes from a breach.[/bold yellow]\n")
+
+    console.print("[dim]Want a detailed explanation of a finding?[/dim]")
+    choice = typer.prompt("Enter a number (1-{}) or press Enter to skip".format(len(all_findings)), default="")
+    
+    if choice.strip().isdigit():
+        idx = int(choice.strip()) - 1
+        if 0 <= idx < len(all_findings):
+            rule, file, line, secret, source = all_findings[idx]
+            console.print(f"\n[bold cyan]◈ Analyzing finding #{idx+1}...[/bold cyan]\n")
+            explanation = explain_finding(rule, file, secret)
+            console.print(f"[white]{explanation}[/white]")
 
     """ Remediation """
     if total == 0:
