@@ -146,6 +146,7 @@ spectre learn  [--dry-run]                     # mine ledger, propose + gate pla
 spectre viz    <dir>                           # 3D attack-surface + trace replay dashboard
 spectre eval                                   # score against the frozen fixtures
 spectre cost / spectre tactics                 # token accounting / technique win rates
+spectre bypasses                               # audit trail of model-authored bypasses
 spectre sandbox status|build
 ```
 
@@ -162,7 +163,8 @@ queries, so the visualisation costs nothing extra to maintain.
 - **Edges** are `exposes` (boundary → entrypoint), `call`, `import`, `inherit`.
 - **Replay** steps through every recorded attempt: a pulse travels the entrypoint→sink path and
   bursts in the outcome colour, using a distinct glyph per outcome (`●` exploited, `◐` blocked,
-  `○` failed, `✕` error, `■` refused) so nothing depends on colour perception.
+  `○` failed, `✕` error, `■` refused, `◇` not weaponisable) so nothing depends on colour
+  perception.
 - The footer carries a **tokens-per-round** bar chart, which is where the "each run gets cheaper"
   claim is checked rather than trusted.
 

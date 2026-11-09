@@ -37,7 +37,7 @@ SEV_STYLE = {
 }
 OUT_STYLE = {
     "exploited": "bold white on red", "blocked": "yellow", "failed": "dim",
-    "error": "cyan", "refused": "magenta",
+    "error": "cyan", "refused": "magenta", "not_weaponised": "blue",
 }
 
 

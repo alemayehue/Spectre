@@ -157,6 +157,12 @@ class Outcome(StrEnum):
     blocked = "blocked"  # a control (validation/auth) stopped it
     error = "error"  # harness or exploit crashed
     refused = "refused"  # out of scope / guard tripped
+    # The weakness is confirmed present, but this class has no automated weaponisation
+    # (e.g. a chosen-prefix hash collision, or a Werkzeug debug console that needs a live
+    # server). Kept distinct from `failed` and `error` because folding it into either
+    # would corrupt tactic win rates and train the strategy to retire a technique that
+    # never had a chance to run.
+    not_weaponised = "not_weaponised"
 
 
 class Attempt(BaseModel):

@@ -181,12 +181,15 @@ class RedStrategy:
             reasons.append(f"{tries} prior tries, best={best or 'none'} (-{pen:.1f})")
 
         key = f"{f.cwe}|{tpl.technique}"
+        # `scored` excludes attempts on classes the arsenal cannot weaponise; a prior
+        # built on those would be measuring the harness's limits, not the technique's odds.
         prior = self._tactics.get(key)
-        if prior and prior["tries"] >= 2:
+        prior_n = prior.get("scored", prior["tries"]) if prior else 0
+        if prior and prior_n >= 2:
             delta = (prior["win_rate"] - 0.2) * W_TECHNIQUE_PRIOR
             score += delta
             reasons.append(
-                f"technique prior {prior['win_rate']:.0%} over {prior['tries']} "
+                f"technique prior {prior['win_rate']:.0%} over {prior_n} scored "
                 f"({delta:+.1f})"
             )
 
@@ -196,12 +199,13 @@ class RedStrategy:
                 continue
             skey = f"{key}|{feature}={features[feature]}"
             sp = self._tactics.get(skey)
-            if sp and sp["tries"] >= 2:
+            sp_n = sp.get("scored", sp["tries"]) if sp else 0
+            if sp and sp_n >= 2:
                 delta = (sp["win_rate"] - 0.2) * W_STRUCTURE_PRIOR
                 score += delta
                 reasons.append(
                     f"{feature}={features[feature]} prior {sp['win_rate']:.0%} "
-                    f"over {sp['tries']} ({delta:+.1f})"
+                    f"over {sp_n} scored ({delta:+.1f})"
                 )
                 break  # one structure signal is enough; more just double-counts
 

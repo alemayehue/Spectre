@@ -74,6 +74,12 @@ class Judge:
             )
         if result.error and "timeout" in result.error:
             return Verdict(Outcome.error, "execution timed out", ev)
+        # Confirmed-but-unweaponisable must be checked before the generic not-executed
+        # branch below, or an honest "we cannot attack this class" is reported as a crash
+        # and then counted against the technique's win rate.
+        if result.impact.get("not_weaponised"):
+            reasons = result.impact.get("reasons") or ["no automated weaponisation"]
+            return Verdict(Outcome.not_weaponised, str(reasons[0])[:300], ev)
         if result.impact.get("outcome") == "blocked" or (result.exit_code == 0 and (
             result.impact.get("sql_trace") or result.impact.get("outbound")
             or result.impact.get("served_files") or result.impact.get("redirects")

@@ -862,6 +862,25 @@ TEMPLATES: list[Template] = [
     Template("CWE-489", "traceback-leak",
              "Trigger an error and read internals out of the debug traceback.",
              "'\"\\x00"),
+
+    # --- Classes with no payload to inject ---------------------------------
+    # These need a template only so the strategy will plan them; `_static_verify` decides
+    # what actually happens. Without an entry here `plan()` skips them entirely, because
+    # it filters on `for_cwe()` - which made the static path dead code for exactly the
+    # classes it was written for.
+    Template("CWE-798", "credential-recovery",
+             "Recover the credential verbatim from source; anyone with repo read access "
+             "holds it. Proven by extraction, not by execution.", ""),
+    Template("CWE-338", "prng-enumeration",
+             "Call the generator repeatedly and measure the realised keyspace. An "
+             "enumerable token space is the impact.", ""),
+    Template("CWE-327", "weak-primitive-confirmation",
+             "Confirm the broken primitive is used for a security-bearing value. "
+             "Producing a chosen-prefix collision is out of scope for this harness.", ""),
+    Template("CWE-16", "insecure-config-confirmation",
+             "Confirm the insecure configuration is present and reachable.", ""),
+    Template("CWE-295", "tls-verification-disabled",
+             "Confirm certificate validation is disabled, enabling interception.", ""),
 ]
 
 # Techniques that need no execution because the proof is the source text itself, plus

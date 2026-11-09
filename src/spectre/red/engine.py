@@ -52,7 +52,7 @@ Propose one alternative payload (JSON only):"""
 # resist enumeration: call the generator repeatedly and measure the realised keyspace.
 ENTROPY_HARNESS = '''\
 """Spectre PoC: insecure-random token enumeration. Generated."""
-import importlib, inspect, json, math, os, sys
+import importlib, inspect, json, math, os, sys, types
 from collections import Counter
 
 TARGET_ROOT = "/target"
@@ -69,7 +69,122 @@ def emit():
     print("SPECTRE_IMPACT:" + json.dumps(RESULT, default=str))
 
 
+def _install_import_stubs():
+    """Just enough framework surface for the module to import.
+
+    Unlike the injection harness this one never serves attacker input - it only needs the
+    target module to load so the token generator can be called. Without these stubs the
+    import fails on `from flask import ...` and the run reports an error instead of a
+    measurement.
+    """
+    class _Bag(dict):
+        def get(self, k, default=None):
+            return dict.get(self, k, default)
+
+    class _Req:
+        method = "GET"
+        args = _Bag()
+        form = _Bag()
+        values = _Bag()
+        cookies = _Bag()
+        headers = _Bag()
+        json = {{}}
+        data = b""
+        view_args = _Bag()
+
+        def get_json(self, *a, **k):
+            return self.json
+
+    class _Resp:
+        def __init__(self, body="", status=200):
+            self.status_code = status
+            self.body = body
+
+        def get_data(self, *a, **k):
+            return str(self.body)
+
+    class _Abort(Exception):
+        def __init__(self, code=400, *a, **k):
+            super().__init__(str(code))
+            self.code = code
+
+    class _App:
+        def __init__(self, *a, **k):
+            self.config = {{}}
+            self.secret_key = None
+            self.debug = False
+            self.extensions = {{}}
+
+        def route(self, *a, **k):
+            return lambda f: f
+
+        def before_request(self, f):
+            return f
+
+        def after_request(self, f):
+            return f
+
+        def errorhandler(self, *a, **k):
+            return lambda f: f
+
+        def run(self, *a, **k):
+            pass
+
+        def register_blueprint(self, *a, **k):
+            pass
+
+        def test_client(self, *a, **k):
+            return None
+
+    class _BP:
+        def __init__(self, *a, **k):
+            pass
+
+        def route(self, *a, **k):
+            return lambda f: f
+
+    if "flask" not in sys.modules:
+        m = types.ModuleType("flask")
+        m.Flask = _App
+        m.Blueprint = _BP
+        m.request = _Req()
+        m.redirect = lambda loc, code=302, **k: _Resp("", code)
+        m.jsonify = lambda *a, **k: _Resp(json.dumps(a[0] if len(a) == 1 else (a or k),
+                                                     default=str))
+        m.abort = _Abort
+        m.send_file = lambda p, *a, **k: _Resp(str(p))
+        m.send_from_directory = lambda d, p, **k: _Resp(os.path.join(str(d), str(p)))
+        m.render_template = lambda t, **k: _Resp("")
+        m.render_template_string = lambda t, **k: _Resp(str(t))
+        m.Response = _Resp
+        m.make_response = lambda b="", s=200: _Resp(b, s)
+        m.url_for = lambda e, **k: "/" + str(e)
+        m.escape = __import__("html").escape
+        m.Markup = lambda s: s
+        m.session = {{}}
+        m.g = types.SimpleNamespace()
+        m.flash = lambda *a, **k: None
+        sys.modules["flask"] = m
+
+    for name in ("requests", "httpx"):
+        if name in sys.modules:
+            continue
+        mod = types.ModuleType(name)
+
+        def _noop(*a, **k):
+            return _Resp("stubbed")
+
+        mod.get = mod.post = mod.put = mod.delete = mod.head = _noop
+        mod.request = _noop
+        mod.Session = lambda: types.SimpleNamespace(
+            get=_noop, post=_noop, request=_noop, close=lambda: None, headers={{}}
+        )
+        mod.exceptions = types.SimpleNamespace(RequestException=Exception, HTTPError=Exception)
+        sys.modules[name] = mod
+
+
 try:
+    _install_import_stubs()
     mod = importlib.import_module(MODULE)
 except Exception as exc:
     RESULT.update(outcome="error", error="%s: %s" % (type(exc).__name__, exc))
@@ -371,7 +486,7 @@ class RedTeam:
         return SandboxResult(
             executed=False, exit_code=0,
             impact={
-                "exploited": False, "outcome": "failed",
+                "exploited": False, "outcome": "not_weaponised", "not_weaponised": True,
                 "reasons": [
                     "weakness confirmed statically; this class has no automated "
                     "weaponisation in the arsenal"

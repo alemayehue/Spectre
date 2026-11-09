@@ -109,7 +109,7 @@ def test_strong_controls_cover_every_injection_class():
     [
         ('app.config["SECRET_KEY"] = "changeme"', "CWE-798"),
         ("DEBUG = True", "CWE-489"),
-        ("API_KEY = 'sk-live-abcdef123456'", "CWE-798"),
+        ("API_KEY = 'dummy-fixture-key-abcdef123456'", "CWE-798"),
     ],
 )
 def test_literal_findings(tmp_path, cfg, cache, source, expected_cwe):

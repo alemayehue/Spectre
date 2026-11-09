@@ -113,6 +113,35 @@ def test_static_only_classes_are_not_claimed_as_weaponised():
     assert "CWE-327" in STATIC_ONLY_CWES
 
 
+def test_every_static_only_class_has_a_template_so_it_gets_planned():
+    """Regression guard. `RedStrategy.plan` filters on `for_cwe()`, so a static-only class
+    with no template is never planned - which silently made `_static_verify` dead code for
+    exactly the classes it was written to handle.
+    """
+    arsenal = Arsenal()
+    missing = [cwe for cwe in STATIC_ONLY_CWES if not arsenal.for_cwe(cwe)]
+    assert not missing, (
+        f"these classes can never be attacked: {missing} - plan() skips findings with no "
+        "template, so static verification never runs for them"
+    )
+
+
+def test_every_cwe_blue_reports_is_attackable(cfg, cache, ledger, vuln_dir, vuln_graph):
+    """Cross-check the two vocabularies: anything blue can report, red must be able to plan."""
+    graph, query = vuln_graph
+    findings = BlueTeam(cfg, cache=cache).analyse(graph, vuln_dir, use_llm=False).findings
+    arsenal = Arsenal()
+    unplannable = sorted({f.cwe for f in findings if not arsenal.for_cwe(f.cwe)})
+    assert not unplannable, f"blue reports these but red can never attack them: {unplannable}"
+
+    plan = RedStrategy(ledger, arsenal, cfg).plan(findings, graph, query, limit=200)
+    assert plan, "no attacks were planned at all"
+    planned = {c.finding.cwe for c in plan}
+    assert "CWE-798" in planned, "hardcoded secrets were never queued for attack"
+    assert "CWE-338" in planned, "insecure PRNG was never queued for attack"
+    assert "CWE-327" in planned, "weak hash was never queued for attack"
+
+
 # --- judge -----------------------------------------------------------------
 
 def test_judge_never_upgrades_to_exploited_without_observation():
@@ -266,3 +295,50 @@ def test_tactic_stats_condition_on_structure(ledger):
     assert stats["CWE-78|shell-metachar"]["tries"] == 3
     assert stats["CWE-78|shell-metachar"]["win_rate"] == pytest.approx(2 / 3, abs=0.01)
     assert "CWE-78|shell-metachar|is_entrypoint=True" in stats
+
+
+def test_not_weaponised_is_excluded_from_win_rate(ledger):
+    """A class the arsenal cannot attack says nothing about whether a technique works.
+    Counting it would eventually retire a tactic that never got a chance to run."""
+    for i in range(4):
+        ledger.record_attempt("r", Attempt(
+            id=f"n{i}", exploit_id="e", signature=f"n{i}", outcome=Outcome.not_weaponised,
+            cwe="CWE-327", technique="weak-primitive-confirmation", finding_id="f",
+        ))
+    stats = ledger.tactic_stats()
+    s = stats["CWE-327|weak-primitive-confirmation"]
+    assert s["tries"] == 4, "the attempts should still be counted"
+    assert s["not_weaponised"] == 4
+    assert s["scored"] == 0
+    assert s["win_rate"] == 0.0
+
+
+def test_static_verification_reports_not_weaponised_rather_than_error(cfg, ledger, tmp_path):
+    """An honest 'we cannot attack this class' must not be recorded as a crash."""
+    from spectre.red.engine import RedTeam, _Target
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "app.py").write_text("x = 1\n")
+    team = RedTeam(cfg, ledger, root=root, router=None)
+    t = _Target(module="app", func="make_token", symbol=None, slice=None,
+                features={}, inject_kind="query", inject_param="q")
+    f = Finding(id="f327", cwe="CWE-327", title="weak hash", severity=Severity.medium,
+                confidence=0.7, file="app.py", line=1, symbol_id="s", checker="crypto")
+    result = team._static_verify(f, t, sandbox_ready=False)
+    verdict = team.judge.verdict(
+        result, Exploit(id="e", finding_id="f327", cwe="CWE-327",
+                        technique="weak-primitive-confirmation", hypothesis="", code=""), f
+    )
+    assert verdict.outcome == Outcome.not_weaponised, verdict.outcome
+
+
+def test_entropy_harness_installs_framework_stubs():
+    """Regression: without stubs the target import fails on `from flask import ...` and the
+    run reports an error instead of measuring the keyspace."""
+    from spectre.red.engine import ENTROPY_HARNESS
+
+    code = ENTROPY_HARNESS.format(module="app", func="make_token", env_dummies={})
+    assert "_install_import_stubs" in code
+    assert 'sys.modules["flask"]' in code
+    assert Arsenal.validate(code) is None

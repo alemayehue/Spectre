@@ -117,7 +117,7 @@ def make_token(seed):
     return hashlib.md5(str(random.randint(0, 9999)).encode()).hexdigest()
 
 
-API_KEY = "sk-live-9f3a7c2b1d4e5f6a7b8c9d0e1f2a3b4c"
+API_KEY = "dummy-fixture-key-9f3a7c2b1d4e5f6a7b8c9d0e1f2a3b4c"
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", debug=True)

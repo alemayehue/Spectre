@@ -191,26 +191,29 @@ class Learner:
         # (c) tactic performance, conditioned on structure.
         stats = self.ledger.tactic_stats()
         for key, s in stats.items():
-            if s["tries"] < MIN_TRIES_FOR_PATTERN:
+            # Thresholds use `scored`, not `tries`: attempts on classes the arsenal cannot
+            # weaponise are recorded but say nothing about whether a technique works.
+            scored = s.get("scored", s["tries"])
+            if scored < MIN_TRIES_FOR_PATTERN:
                 continue
             parts = key.split("|")
             if len(parts) < 2:
                 continue
             cwe, tech = parts[0], parts[1]
             feature = parts[2] if len(parts) > 2 else ""
-            if s["win_rate"] == 0.0 and s["tries"] >= 3:
+            if s["win_rate"] == 0.0 and scored >= 3:
                 out.append(Weakness(
-                    kind="red_dead_end", cwe=cwe, technique=tech, tries=s["tries"],
+                    kind="red_dead_end", cwe=cwe, technique=tech, tries=scored,
                     win_rate=0.0,
-                    detail=f"{tech} failed {s['tries']}/{s['tries']} times"
+                    detail=f"{tech} failed {scored}/{scored} scored attempts"
                            + (f" where {feature}" if feature else ""),
                     features={feature: True} if feature else {},
                 ))
-            elif s["win_rate"] >= 0.6 and s["tries"] >= 2:
+            elif s["win_rate"] >= 0.6 and scored >= 2:
                 out.append(Weakness(
-                    kind="red_win", cwe=cwe, technique=tech, tries=s["tries"],
+                    kind="red_win", cwe=cwe, technique=tech, tries=scored,
                     win_rate=s["win_rate"],
-                    detail=f"{tech} succeeded {s['exploited']}/{s['tries']}"
+                    detail=f"{tech} succeeded {s['exploited']}/{scored} scored attempts"
                            + (f" where {feature}" if feature else ""),
                     features={feature: True} if feature else {},
                 ))

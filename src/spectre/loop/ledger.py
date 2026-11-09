@@ -101,20 +101,28 @@ class Ledger:
 
         This is the red team's memory: it is how "which ones worked based on certain
         structures" becomes a number rather than a hunch.
+
+        `not_weaponised` outcomes are counted but excluded from the denominator. They mean
+        the class has no attack in the arsenal at all, so charging them against a technique
+        would eventually retire a tactic that was never given a chance to run.
         """
         stats: dict[str, dict[str, Any]] = defaultdict(
-            lambda: {"tries": 0, "exploited": 0, "blocked": 0, "failed": 0}
+            lambda: {"tries": 0, "exploited": 0, "blocked": 0, "failed": 0,
+                     "not_weaponised": 0, "scored": 0}
         )
         for row in self.rows("attempt"):
             feat = row.get("structure_features") or {}
             cwe = row.get("cwe", "?")
             tech = row.get("technique", "?")
+            outcome = row.get("outcome")
+            scored = outcome != Outcome.not_weaponised.value
             key = f"{cwe}|{tech}"
             s = stats[key]
             s["tries"] += 1
-            outcome = row.get("outcome")
             if outcome in s:
                 s[outcome] += 1
+            if scored:
+                s["scored"] += 1
             for fk in ("is_entrypoint", "has_auth", "reachable_from_entrypoint", "kind"):
                 if fk in feat:
                     gkey = f"{key}|{fk}={feat[fk]}"
@@ -122,8 +130,10 @@ class Ledger:
                     g["tries"] += 1
                     if outcome in g:
                         g[outcome] += 1
+                    if scored:
+                        g["scored"] += 1
         for s in stats.values():
-            s["win_rate"] = round(s["exploited"] / s["tries"], 4) if s["tries"] else 0.0
+            s["win_rate"] = round(s["exploited"] / s["scored"], 4) if s["scored"] else 0.0
         return dict(stats)
 
     def cost_by_run(self) -> dict[str, dict[str, int]]:
