@@ -65,6 +65,11 @@ def _estimate_tokens(text: str) -> int:
 
 
 class Router:
+    # Liveness probe tuning. Generous, because a false "model unavailable" warning is
+    # worse than a slow start: it tells the user their working setup is broken.
+    _PROBE_TIMEOUT_S = 6.0
+    _PROBE_TTL_S = 30.0
+
     def __init__(
         self,
         routes: dict[Tier, ModelRoute],
@@ -74,6 +79,7 @@ class Router:
     ):
         self.routes = routes
         self.cache = cache
+        self._ollama_probe: dict[str, tuple[bool, float]] = {}
         self.use_cache = use_cache and cache is not None
         self.on_call = on_call
         self._client = httpx.Client(timeout=300.0)
@@ -149,11 +155,35 @@ class Router:
 
     # ---- backends ----------------------------------------------------------
     def _ollama_alive(self, route: ModelRoute) -> bool:
-        try:
-            r = self._client.get(f"{route.base_url.rstrip('/')}/api/version", timeout=2.0)
-            return r.status_code == 200
-        except Exception:
-            return False
+        """Probe the daemon, with a retry and a short-lived verdict cache.
+
+        A single 2s probe is too tight on a small machine: with Docker holding 4 GB and a
+        model resident, the daemon can take longer than that to answer even when healthy.
+        The result is cached because `available()` and `_ollama()` would otherwise probe
+        twice for every generation, and a transient miss would print a warning telling the
+        user their working model is unavailable.
+        """
+        now = time.time()
+        key = route.base_url
+        cached = self._ollama_probe.get(key)
+        if cached and now - cached[1] < self._PROBE_TTL_S:
+            return cached[0]
+
+        alive = False
+        for attempt in range(2):
+            try:
+                r = self._client.get(
+                    f"{route.base_url.rstrip('/')}/api/version",
+                    timeout=self._PROBE_TIMEOUT_S if attempt == 0 else self._PROBE_TIMEOUT_S * 2,
+                )
+                if r.status_code == 200:
+                    alive = True
+                    break
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.4)
+        self._ollama_probe[key] = (alive, now)
+        return alive
 
     def _ollama(
         self, route: ModelRoute, tier: str, prompt: str, system: str,

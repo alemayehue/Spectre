@@ -37,11 +37,11 @@ against the frozen fixtures.
 | Frozen eval gate (4 fixtures, 2 languages) | **recall 100% · 0 false positives · composite 1.0000 · PASS** |
 | Python vulnerable fixture | 26 findings; **19 exploits proven** across 8 CWE classes |
 | Python benign fixture (control) | **0 findings, 0 exploits** — all 7 defended sinks dismissed |
-| TypeScript vulnerable fixture | 10 findings; **21 exploits proven** across 5 CWE classes |
+| TypeScript vulnerable fixture | 10 findings; **23 exploits proven** across 7 CWE classes, 18 techniques |
 | TypeScript benign fixture (control) | **0 findings, 0 exploits** — all 6 defended sinks dismissed |
 | Tokens for all of that triage | **0** — every decision mechanically decidable |
 | Warm re-run cache | **graph 100% · checker 100%** |
-| Test suite | **227 passing** (incl. tests that execute real exploits in Docker and Node) |
+| Test suite | **229 passing** (incl. tests that execute real exploits in Docker and Node) |
 | Lint | `ruff check` clean |
 
 Proven exploitations are backed by observation, not assertion: canary files created by injected
@@ -192,8 +192,10 @@ The standalone build inlines the vendored three.js (r137, MIT) and the scan payl
 ~700 KB HTML file that opens by double-clicking — **no server, no network, no CDN**. It survives
 the session and can be archived or shared. `demo/` contains two examples:
 
-- `demo/spectre-vuln-nextapp.html` — 24 recorded attempts (21 exploited, 3 blocked), all replayable
-- `demo/spectre-hephaestus.html` — a real defended codebase: 142 symbols, one examined-and-cleared flow
+- `demo/spectre-vuln-nextapp.html` — 25 recorded attempts (**23 exploited, 2 blocked**) over 2
+  rounds, 22 of them with a replayable entrypoint→sink trace
+- `demo/spectre-hephaestus.html` — a real defended codebase: 142 symbols, one examined-and-cleared
+  flow, no successful exploits
 
 - **Nodes** are symbols; radius encodes fan-in **and** severity (not colour alone), colour is a
   sequential heat ramp, critical nodes get a halo ring, and the trust boundary is drawn as a

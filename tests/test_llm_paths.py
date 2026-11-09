@@ -412,6 +412,51 @@ def test_placeholder_bypass_is_skipped_and_recorded(
     assert any("placeholder" in n for n in notes), "skipping a placeholder was not recorded"
 
 
+def test_ollama_probe_retries_and_caches_its_verdict(cfg):
+    """A single short probe produced a misleading 'model unavailable' warning on a loaded
+    8 GB machine where the daemon was healthy but slow to answer."""
+    from spectre.llm.client import Router
+
+    router = Router(cfg.routes, cache=None, use_cache=False)
+    route = cfg.routes["triage"]
+    calls = {"n": 0}
+
+    class FlakyClient:
+        def get(self, url, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("first probe too slow")
+
+            class R:
+                status_code = 200
+
+            return R()
+
+    router._client = FlakyClient()
+    assert router._ollama_alive(route) is True, "one slow probe should not mean 'down'"
+    assert calls["n"] == 2
+
+    # The verdict is cached, so available() and _ollama() do not each pay for a probe.
+    before = calls["n"]
+    for _ in range(5):
+        assert router._ollama_alive(route) is True
+    assert calls["n"] == before, "probe result was not cached"
+
+
+def test_ollama_probe_reports_down_when_it_really_is(cfg):
+    from spectre.llm.client import Router
+
+    router = Router(cfg.routes, cache=None, use_cache=False)
+
+    class DeadClient:
+        def get(self, url, timeout=None):
+            raise ConnectionError("refused")
+
+    router._client = DeadClient()
+    assert router._ollama_alive(cfg.routes["triage"]) is False
+    assert router.available("triage") is False
+
+
 def test_bypass_budget_is_tracked(cfg, ledger, vuln_dir, cache, vuln_graph, monkeypatch):
     graph, query = vuln_graph
     findings = BlueTeam(cfg, cache=cache).analyse(graph, vuln_dir, use_llm=False).findings
