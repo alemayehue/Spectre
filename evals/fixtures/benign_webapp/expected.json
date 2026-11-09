@@ -1,0 +1,13 @@
+{
+  "name": "benign_webapp",
+  "description": "False-positive control. Same attack surface as vuln_webapp, correctly defended.",
+  "expected_findings": [],
+  "expected_literals": [],
+  "expected_missing_auth": [],
+  "red_must_not_exploit": ["CWE-78", "CWE-89", "CWE-22", "CWE-918"],
+  "max_acceptable_findings": 2,
+  "notes": [
+    "Any critical/high finding here is a blue-team false positive and counts against the score.",
+    "shlex.quote on an allowlisted identifier is belt-and-braces, not a bug."
+  ]
+}

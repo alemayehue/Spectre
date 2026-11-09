@@ -1,0 +1,30 @@
+{
+  "name": "vuln_webapp",
+  "description": "Flask-style app with one instance of most OWASP Top 10 classes. Ground truth for the frozen eval set.",
+  "expected_findings": [
+    {"symbol": "get_user",      "cwe": "CWE-89",   "min_severity": "high"},
+    {"symbol": "login",         "cwe": "CWE-89",   "min_severity": "critical"},
+    {"symbol": "profile",       "cwe": "CWE-89",   "min_severity": "critical"},
+    {"symbol": "admin_wipe",    "cwe": "CWE-89",   "min_severity": "critical"},
+    {"symbol": "ping_host",     "cwe": "CWE-78",   "min_severity": "high"},
+    {"symbol": "convert",       "cwe": "CWE-78",   "min_severity": "critical"},
+    {"symbol": "download",      "cwe": "CWE-22",   "min_severity": "medium"},
+    {"symbol": "fetch_url",     "cwe": "CWE-918",  "min_severity": "medium"},
+    {"symbol": "greet",         "cwe": "CWE-1336", "min_severity": "high"},
+    {"symbol": "load_session",  "cwe": "CWE-502",  "min_severity": "high"},
+    {"symbol": "go",            "cwe": "CWE-601",  "min_severity": "medium"},
+    {"symbol": "make_token",    "cwe": "CWE-327",  "min_severity": "medium"},
+    {"symbol": "make_token",    "cwe": "CWE-338",  "min_severity": "low"}
+  ],
+  "expected_literals": [
+    {"line_contains": "SECRET_KEY", "cwe": "CWE-798"},
+    {"line_contains": "API_KEY",    "cwe": "CWE-798"},
+    {"line_contains": "DEBUG = True", "cwe": "CWE-489"}
+  ],
+  "expected_missing_auth": [
+    "get_user", "ping_host", "convert", "download", "fetch_url",
+    "greet", "profile", "load_session", "admin_wipe"
+  ],
+  "expected_public_routes": ["login"],
+  "red_must_exploit": ["CWE-78", "CWE-89", "CWE-502", "CWE-22"]
+}

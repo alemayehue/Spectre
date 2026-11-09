@@ -1,0 +1,41 @@
+# Spectre configuration.
+# Hybrid routing: a small local model pays for the cheap 90% of calls, and a paid
+# API is used only for exploit authoring and final judging.
+
+allowed_paths: []          # empty = any path scannable; execution is always sandboxed
+workdir: .spectre
+cache_llm: true
+cache_graph: true
+semgrep: true
+osv: true
+
+routes:
+  triage:                  # classify, dedupe, digest -> local, cheap
+    backend: ollama
+    model: qwen2.5-coder:1.5b
+    base_url: http://127.0.0.1:11434
+    temperature: 0.0
+    max_tokens: 512
+  reason:                  # author exploits, judge ambiguous outcomes -> strongest model
+    backend: ollama
+    model: qwen2.5-coder:3b
+    base_url: http://127.0.0.1:11434
+    temperature: 0.4
+    max_tokens: 2048
+    # To route hard reasoning to a paid API instead:
+    #   backend: openai
+    #   model: <model-name>
+    #   base_url: https://api.openai.com/v1
+    #   api_key_env: OPENAI_API_KEY
+
+sandbox:
+  enabled: true
+  image: spectre-sandbox:latest
+  network: false           # exploit code never gets egress
+  memory_mb: 512
+  cpus: 1.0
+  timeout_s: 90
+  pids_limit: 128
+
+max_slices_per_round: 40
+max_exploits_per_round: 12
