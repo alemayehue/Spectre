@@ -28,17 +28,17 @@ promoted when it measurably improves.
 
 ## Verified results
 
-Measured on this machine (Apple M2, 8 GB RAM), `--no-llm`, against the frozen fixtures:
+Measured on this machine (Apple M2, 8 GB RAM, Ollama `qwen2.5-coder:1.5b` triage / `:3b` reason),
+against the frozen fixtures.
 
 | Metric | Result |
 |---|---|
-| Frozen eval gate | **recall 100% · 0 false positives · composite 1.0000 · PASS** |
-| Vulnerable fixture | 26 findings; **19 exploits proven** across 8 CWE classes |
+| Frozen eval gate | **recall 100% · 0 false positives · red coverage 100% · composite 1.0000 · PASS** |
+| Vulnerable fixture, `--no-llm` | 26 findings; **19 exploits proven** across 8 CWE classes; **0 tokens** |
 | Benign fixture (control) | **0 confirmed findings, 0 successful exploits** — all 7 defended sinks dismissed |
-| Tokens spent | **0** — every triage decision was mechanically decidable |
-| Cache hit rate over 3 rounds | **0% → 50% → 67%** |
+| Warm re-run cache | **graph 100% (1/1) · checker 100% (7/7)** |
 | Map 7,538 LOC / 355 symbols | **175 ms** |
-| Test suite | **151 passing** (incl. 9 that execute real exploits in Docker) |
+| Test suite | **161 passing** (incl. 9 that execute real exploits in Docker) |
 | Lint | `ruff check` clean |
 
 Proven exploitations are backed by observation, not assertion: canary files created by injected
@@ -46,23 +46,52 @@ commands, the attacker's marker appearing in the SQL statement SQLite actually e
 `/etc/passwd` served from outside the intended directory, a request to `169.254.169.254`, and a
 template engine evaluating `{{7*7}}` to `49`.
 
-## Why it gets cheaper each run
+## What actually gets cheaper
 
-Token spend is treated as a bug, not a budget.
+Token spend is treated as a bug, not a budget — and stated precisely, because the honest
+picture is more useful than a slogan.
 
-| Lever | Mechanism | Effect |
+| Lever | Mechanism | Measured |
 |---|---|---|
-| **Deterministic-first** | tree-sitter graph + control recognition + Semgrep/OSV produce candidates at **zero** tokens | The model never hunts for bugs, only judges ambiguous ones |
+| **Deterministic-first** | tree-sitter graph + control recognition produce candidates at **zero** tokens | 3-round loop on the fixtures: **0 tokens**, all 26 findings triaged mechanically |
+| **Content-hash cache** | Graph fragments, checker results, and LLM responses keyed on SHA-256 | Warm re-run: **graph 100%, checker 100%** |
 | **Taint slicing** | The model sees a 20–60 line source→sink path, never a file | On a 400-line file the triage prompt was **<25%** of the source |
-| **Content-hash cache** | Graph fragments, checker results, and LLM responses are keyed on SHA-256 | Unchanged code costs nothing; measured 0%→67% over 3 rounds |
 | **Exposure filter** | Reverse-BFS from entrypoints drops unreachable findings before triage | Most findings never reach a model |
-| **Tiered routing** | Local Ollama for triage/dedup; paid API only for exploit authoring and judging | Hard reasoning is a small minority of calls |
-| **Ledger dedup** | Exploit signatures hash on (CWE, technique, finding) | Red cannot loop on an idea it already proved or already failed |
+| **Tiered routing** | Local Ollama for triage; paid API only for exploit authoring and judging | Split reported per tier, e.g. `triage=3,606 / reason=1,186` |
+| **Ledger dedup** | Exploit signatures hash on (CWE, technique, finding) | A proven exploit is never re-run |
 | **Context-aware payloads** | SQL interpolation site classified as quoted / numeric / identifier | Avoids container runs that fail on syntax rather than on a control |
 
-Cache keys are content-addressed, not path- or mtime-based, and the checker cache also hashes the
-taxonomy and learned signatures — so promoting a new detection can never be masked by a stale
-entry, and a branch switch that restores identical bytes is a full hit.
+**Where cost does *not* fall.** A red round that escalates costs *more* than the one before it,
+because it is doing new work — authoring bypasses aimed at the specific control that held.
+Measured with models enabled: round 1 ≈ **4.8k** tokens, round 2 ≈ **10.8k**. That is correct
+behaviour, not a regression. The savings are in *repeating* work, not in *escalating* work, and
+the two should not be conflated.
+
+Two details that make the caching real rather than nominal:
+
+- Keys are content-addressed, not path- or mtime-based, so a branch switch that restores
+  identical bytes is a full hit. The checker cache also hashes the taxonomy and the learned
+  signatures, so promoting a detection can never be masked by a stale entry.
+- The taxonomy fingerprint is computed over a **hash-seed-stable** serialisation. An earlier
+  version hashed Python `set` objects via `str()`, whose ordering follows `PYTHONHASHSEED`; the
+  fingerprint changed every process and the checker cache never hit across runs. A test now
+  asserts stability across three subprocesses with different seeds.
+
+### Guarding against a self-improving loop fooling itself
+
+Three failure modes were hit during development and are now closed by tests:
+
+- **Inert signatures.** The 3B model returned the judge's impact text (`"application redirected
+  the user to an external host"`) as a detection "pattern". It matched no source, changed no
+  metric, and was accepted as harmless — while invalidating the checker cache every round. A
+  signature is now rejected unless it *fires on the file where the weakness was proven*.
+- **Severity laundering.** The triage model downgraded a confirmed, HTTP-reachable command
+  injection from critical to `low`. A model may now raise severity but never lower it on a
+  finding it is not dismissing; the deterministic sink rating is the floor.
+- **Unfalsifiable red coverage.** Scoring `must_exploit` CWEs from every fixture against a run
+  that only attacked one of them reported a spurious FAIL. Coverage is now scoped to what red
+  actually attempted, and credits exploitations proven in earlier rounds — since deliberately
+  skipping an already-proven exploit is saving, not failure.
 
 ## Install
 
@@ -71,19 +100,27 @@ uv sync                          # core: tree-sitter, typer, rich, pydantic, htt
 uv sync --extra semgrep          # optional: Semgrep engine
 uv sync --extra dev              # pytest + ruff
 
-# Local model for the cheap tier (this machine has 8 GB RAM - see below)
-brew install ollama
-ollama pull qwen2.5-coder:1.5b   # triage tier, ~1.0 GB
-ollama pull qwen2.5-coder:3b     # reason tier, ~1.9 GB
+# Local models (already installed on this machine, 2026-11-04)
+brew install ollama              # -> 0.40.14, pulls MLX for Apple Silicon
+brew services start ollama       # launchd service on 127.0.0.1:11434
+ollama pull qwen2.5-coder:1.5b   # triage tier,  986 MB
+ollama pull qwen2.5-coder:3b     # reason tier,  1.9 GB
 
 spectre sandbox build            # exploit containment image (python:3.12-slim + jinja2)
 ```
 
+Stop the daemon with `brew services stop ollama` — it is not needed for `--no-llm` runs, which
+are fully deterministic and cost zero tokens.
+
 ### Hardware note
 
 With Docker Desktop reserving 4 GB of an 8 GB machine, a 7B model will not fit alongside the
-sandbox. `qwen2.5-coder:3b` works; `1.5b` is comfortable. Route the `reason` tier to a paid API
-in `spectre.yaml` if you want stronger exploit authoring — that is what the hybrid design is for:
+sandbox. `qwen2.5-coder:3b` works; `1.5b` is comfortable; both were verified loaded together
+during a full loop with ~52% system memory still free.
+
+Route the `reason` tier to a paid API in `spectre.yaml` for stronger exploit authoring — that is
+what the hybrid design is for. At 3B the model is good enough to author bypasses but **not**
+trustworthy as an evaluator, which is why every model verdict is bounded:
 
 ```yaml
 routes:

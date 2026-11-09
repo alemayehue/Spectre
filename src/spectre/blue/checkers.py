@@ -525,6 +525,23 @@ ALL_CHECKERS: list[type[Checker]] = [
 ]
 
 
+def _stable(obj: Any) -> Any:
+    """Normalise into a form whose JSON is byte-identical across processes.
+
+    Sets must be sorted: `json.dumps` cannot serialise them and falls back to `str(set)`,
+    whose element order depends on PYTHONHASHSEED. Left unsorted, the taxonomy fingerprint
+    changes on every process and the checker cache can never hit across runs - which
+    silently defeats the whole point of caching.
+    """
+    if isinstance(obj, dict):
+        return {str(k): _stable(v) for k, v in sorted(obj.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(obj, (set, frozenset)):
+        return sorted(_stable(x) for x in obj)
+    if isinstance(obj, (list, tuple)):
+        return [_stable(x) for x in obj]
+    return obj
+
+
 def _taxonomy_fingerprint() -> str:
     """Hash of the detection knowledge itself.
 
@@ -535,8 +552,9 @@ def _taxonomy_fingerprint() -> str:
 
     h = hashlib.sha256()
     h.update(graph_parser_version().encode())
-    for table in (tax.SOURCES, tax.SINKS, tax.SANITIZERS, tax.INSECURE_CONFIG):
-        h.update(json.dumps(table, sort_keys=True, default=str).encode())
+    for table in (tax.SOURCES, tax.SINKS, tax.SANITIZERS, tax.INSECURE_CONFIG,
+                  tax.CWE_TECHNIQUES):
+        h.update(json.dumps(_stable(table), sort_keys=True).encode())
     h.update(tax.SECRET_ASSIGN_RE.encode())
     return h.hexdigest()[:16]
 

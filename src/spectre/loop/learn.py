@@ -70,6 +70,10 @@ class Weakness:
     features: dict[str, Any] = field(default_factory=dict)
     win_rate: float = 0.0
     tries: int = 0
+    # Where the weakness was proven. A learned signature is only credible if it actually
+    # fires here, so this travels with the proposal into the promotion gate.
+    file: str = ""
+    line: int = 0
 
 
 @dataclass
@@ -132,11 +136,15 @@ class Learner:
     def __init__(
         self, cfg: Config, ledger: Ledger, *,
         router: Router | None = None, budget: Budget | None = None,
+        root: Path | None = None,
     ):
         self.cfg = cfg
         self.ledger = ledger
         self.router = router
         self.budget = budget or Budget()
+        # Needed to verify a proposed signature actually fires on the code it claims to
+        # detect. Without it an inert pattern is indistinguishable from a good one.
+        self.root = root
 
     # ---- 1. MINE -----------------------------------------------------------
     def mine(self, findings: list[Finding], attempts: list[Attempt]) -> list[Weakness]:
@@ -156,7 +164,8 @@ class Learner:
                         f"{'dismissed' if f else 'never flagged'} it"
                     ),
                     evidence=[a.impact[:200], (f.evidence[:200] if f else "")],
-                    features=a.structure_features,
+                    features=a.structure_features, file=a.file,
+                    line=(f.line if f else 0),
                 ))
             elif f.severity.rank < 3 and a.outcome == Outcome.exploited:
                 out.append(Weakness(
@@ -166,6 +175,7 @@ class Learner:
                         f"proven exploitable ({a.impact[:120]})"
                     ),
                     evidence=[a.impact[:200]], features=a.structure_features,
+                    file=a.file, line=f.line,
                 ))
 
         # (b) successful control bypasses are the highest-value lesson available.
@@ -175,7 +185,7 @@ class Learner:
                     kind="bypass", cwe=a.cwe, technique=a.technique,
                     detail=f"stock control was bypassed for {a.cwe} at {a.file}",
                     evidence=[a.impact[:200], a.evidence[:200]],
-                    features=a.structure_features, win_rate=1.0, tries=1,
+                    features=a.structure_features, win_rate=1.0, tries=1, file=a.file,
                 ))
 
         # (c) tactic performance, conditioned on structure.
@@ -293,6 +303,7 @@ class Learner:
             "scope": "line",
             "rationale": w.detail[:300],
             "proven_by": w.technique,
+            "proven_file": w.file,
             "enabled": True,
         }
 
@@ -321,13 +332,14 @@ class Learner:
         except re.error:
             return None
         return {
-            "id": f"learned-{w.cwe.lower()}-{abs(hash(pattern)) % 10**8}",
+            "id": f"learned-{w.cwe.lower()}-{_stable_id(pattern)}",
             "cwe": w.cwe, "pattern": pattern,
             "title": str(data.get("title", f"Learned {w.cwe} detection"))[:120],
             "severity": str(data.get("severity", "medium")).lower(),
             "confidence": float(data.get("confidence", 0.5) or 0.5),
             "scope": "line", "rationale": str(data.get("rationale", w.detail))[:300],
-            "proven_by": w.technique, "source_model": resp.model, "enabled": True,
+            "proven_by": w.technique, "proven_file": w.file,
+            "source_model": resp.model, "enabled": True,
         }
 
     # ---- 3. GATE + PROMOTE -------------------------------------------------
@@ -395,6 +407,16 @@ class Learner:
 
     def _try_promote(self, prop: Proposal, baseline: EvalScore) -> PromotionResult:
         """Apply the edit, re-score, and roll back unless it strictly helps."""
+        # Positive control for detection signatures, run before paying for a full eval:
+        # the pattern must fire on the code where the weakness was actually proven. Small
+        # models frequently echo the exploit's impact text back as a "pattern"; such a
+        # signature matches nothing, changes no metric, and would otherwise be accepted as
+        # harmless while silently invalidating the checker cache on every round.
+        if prop.kind == "blue_signature" and (
+            problem := self._signature_does_not_fire(prop.payload)
+        ):
+            return PromotionResult(prop, False, baseline.composite(),
+                                   baseline.composite(), problem)
         before = baseline.composite()
         undo: Any = None
         try:
@@ -434,6 +456,49 @@ class Learner:
                 prop, False, before, before,
                 f"promotion error: {type(exc).__name__}: {exc}"[:200],
             )
+
+    def _signature_does_not_fire(self, payload: dict[str, Any]) -> str | None:
+        """Return a rejection reason if the pattern cannot detect what it claims."""
+        pattern = str(payload.get("pattern") or "")
+        if not pattern:
+            return "empty pattern"
+        try:
+            rx = re.compile(pattern)
+        except re.error as exc:
+            return f"pattern does not compile: {exc}"
+
+        # Fast reject: three or more space-separated plain words is prose echoed back from
+        # the exploit report, not a source-code regex.
+        words = re.findall(r"[A-Za-z]{3,}", pattern.replace("\\", " "))
+        if len(words) >= 3 and " " in pattern.strip() and not re.search(
+            r"[\[\(\{\|\.\*\\\+\?]", pattern
+        ):
+            return "pattern looks like prose from the exploit report, not a code regex"
+
+        if self.root is None:
+            return None
+
+        proven = payload.get("proven_file")
+        candidates: list[Path] = []
+        if proven:
+            p = self.root / str(proven)
+            if p.exists():
+                candidates.append(p)
+        if not candidates:
+            candidates = [
+                q for q in self.root.rglob("*.py")
+                if not any(part in {".git", ".venv", "__pycache__"} for part in q.parts)
+            ][:400]
+
+        for path in candidates:
+            try:
+                text = path.read_text(errors="replace")
+            except OSError:
+                continue
+            if rx.search(text):
+                return None
+        where = f"the proven site ({proven})" if proven else "anywhere in the scanned tree"
+        return f"inert: pattern matches nothing in {where}"
 
     def _rescore(self) -> EvalScore:
         return run_eval(self.cfg)
@@ -586,3 +651,14 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
             except json.JSONDecodeError:
                 continue
     return out
+
+
+def _stable_id(text: str) -> str:
+    """Hash that does not vary with PYTHONHASHSEED.
+
+    Built-in `hash()` is salted per process, so ids derived from it would defeat the
+    replace-don't-append dedup in `_append_signature` and stack duplicates every run.
+    """
+    import hashlib
+
+    return hashlib.sha256(text.encode()).hexdigest()[:8]

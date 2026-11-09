@@ -93,9 +93,16 @@ def _is_within(child: Path, parent: Path) -> bool:
         return False
 
 
-def _router(cfg: Config, ledger: Ledger, budget: Budget, run_id: str) -> Router:
-    r = Router(cfg.routes, cache=Cache(cfg.db_path, enabled=cfg.cache_llm),
-               use_cache=cfg.cache_llm)
+def _router(cfg: Config, ledger: Ledger, budget: Budget, run_id: str,
+            cache: Cache | None = None) -> Router:
+    """Build the model router.
+
+    The cache must be shared with the rest of the run. Two Cache objects on the same
+    SQLite file still share persisted entries, but each keeps its own counters, so a
+    separate instance silently makes every LLM hit invisible in the cost report.
+    """
+    shared = cache or Cache(cfg.db_path, enabled=cfg.cache_llm)
+    r = Router(cfg.routes, cache=shared, use_cache=cfg.cache_llm)
     r.on_call = lambda payload: ledger.record_cost(run_id, payload)
     return r
 
@@ -178,7 +185,7 @@ def scan(
     ledger = Ledger(cfg.ledger_path)
     budget = Budget()
     cache = Cache(cfg.db_path, enabled=cfg.cache_graph or cfg.cache_llm)
-    router = None if no_llm else _router(cfg, ledger, budget, run_id)
+    router = None if no_llm else _router(cfg, ledger, budget, run_id, cache=cache)
     if router:
         _warn_no_model(cfg)
 
@@ -243,7 +250,7 @@ def red(
     ledger = Ledger(cfg.ledger_path)
     budget = Budget()
     cache = Cache(cfg.db_path, enabled=cfg.cache_graph or cfg.cache_llm)
-    router = None if no_llm else _router(cfg, ledger, budget, run_id)
+    router = None if no_llm else _router(cfg, ledger, budget, run_id, cache=cache)
     if router:
         _warn_no_model(cfg)
 
@@ -319,7 +326,9 @@ def loop(
     ledger = Ledger(cfg.ledger_path)
     budget = Budget()
     cache = Cache(cfg.db_path, enabled=cfg.cache_graph or cfg.cache_llm)
-    router = None if no_llm else _router(cfg, ledger, budget, f"loop-{int(time.time())}")
+    router = None if no_llm else _router(
+        cfg, ledger, budget, f"loop-{int(time.time())}", cache=cache
+    )
     if router:
         _warn_no_model(cfg)
 
@@ -347,12 +356,18 @@ def loop(
         )
     console.print(t)
     b = report.budget.report()
+    last = report.rounds[-1].cache_breakdown if report.rounds else {}
+    cache_line = "  ".join(
+        f"{name} {v['rate']:.0%} ({int(v['hits'])}/{int(v['hits']) + int(v['misses'])})"
+        for name, v in last.items()
+    ) or "n/a"
     console.print(Panel(
         f"total tokens [bold]{b['total_tokens']:,}[/bold] over [bold]{b['total_calls']}[/bold] "
         f"calls ({b['cached_calls']} served from cache)\n"
-        f"by tier: " + ", ".join(
+        f"by tier: " + (", ".join(
             f"{k}={v['tokens']:,}" for k, v in b["by_tier"].items()
-        ),
+        ) or "none") + "\n"
+        f"last round cache: {cache_line}",
         title="cost", border_style="blue",
     ))
     if report.final_eval:
@@ -368,6 +383,11 @@ def loop(
 
 @app.command()
 def learn(
+    target: str | None = typer.Option(
+        None, "--target", "-t",
+        help="Codebase the ledger came from. Needed to verify a proposed detection "
+             "signature actually fires; without it inert signatures cannot be rejected.",
+    ),
     config: str | None = typer.Option(None, "--config", "-c"),
     workdir: str | None = typer.Option(None, "--workdir"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Mine and propose, promote nothing"),
@@ -379,9 +399,15 @@ def learn(
     cfg = _load(config, workdir)
     ledger = Ledger(cfg.ledger_path)
     budget = Budget()
-    router = Router(cfg.routes, cache=Cache(cfg.db_path, enabled=cfg.cache_llm),
-                    use_cache=cfg.cache_llm)
-    learner = Learner(cfg, ledger, router=router, budget=budget)
+    cache = Cache(cfg.db_path, enabled=cfg.cache_llm)
+    router = _router(cfg, ledger, budget, f"learn-{int(time.time())}", cache=cache)
+    root = _resolve_target(target, cfg) if target else None
+    if root is None:
+        err.print(
+            "no --target given: inert detection signatures cannot be verified against "
+            "source, so only tactic changes will be promoted."
+        )
+    learner = Learner(cfg, ledger, router=router, budget=budget, root=root)
     attempts = ledger.attempts()
     if not attempts:
         err.print("ledger has no attempts yet - run `spectre red` or `spectre loop` first")

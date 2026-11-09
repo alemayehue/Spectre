@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-PARSER_VERSION = "spectre-graph-v8"
+PARSER_VERSION = "spectre-graph-v9"
 
 
 @dataclass

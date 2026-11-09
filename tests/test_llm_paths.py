@@ -173,6 +173,39 @@ def test_model_verdict_is_applied_to_the_finding(ambiguous_case, cfg, cache):
     assert report.triaged_by_llm >= 1
 
 
+def test_model_cannot_downgrade_severity_on_a_kept_finding(ambiguous_case, cfg, cache):
+    """A small model relabelling a confirmed reachable injection as 'low' is the
+    weak-evaluator failure mode; the deterministic sink rating is the floor."""
+    d, graph = ambiguous_case
+    router = StubRouter({"triage": '{"verdict":"confirmed","severity":"low",'
+                                   '"confidence":0.9,"reason":"looks minor"}'})
+    report = BlueTeam(cfg, router=router, cache=cache).analyse(graph, d, use_llm=True)
+    injected = [f for f in report.findings if f.cwe == "CWE-78"]
+    assert injected and injected[0].status == "confirmed"
+    assert injected[0].severity.rank >= Severity.high.rank, (
+        f"model downgraded a confirmed injection to {injected[0].severity.value}"
+    )
+
+
+def test_needs_review_keeps_the_deterministic_severity(ambiguous_case, cfg, cache):
+    """Uncertainty is carried by the verdict, not by quietly softening the rating."""
+    d, graph = ambiguous_case
+    router = StubRouter({"triage": '{"verdict":"needs_review","severity":"info",'
+                                   '"confidence":0.4,"reason":"unsure"}'})
+    report = BlueTeam(cfg, router=router, cache=cache).analyse(graph, d, use_llm=True)
+    injected = [f for f in report.findings if f.cwe == "CWE-78"]
+    assert injected and injected[0].severity.rank >= Severity.high.rank
+
+
+def test_model_can_escalate_severity(ambiguous_case, cfg, cache):
+    d, graph = ambiguous_case
+    router = StubRouter({"triage": '{"verdict":"confirmed","severity":"critical",'
+                                   '"confidence":0.95,"reason":"direct shell execution"}'})
+    report = BlueTeam(cfg, router=router, cache=cache).analyse(graph, d, use_llm=True)
+    injected = [f for f in report.findings if f.cwe == "CWE-78"]
+    assert injected and injected[0].severity == Severity.critical
+
+
 def test_unparseable_model_output_degrades_to_review_not_to_a_verdict(
     ambiguous_case, cfg, cache
 ):

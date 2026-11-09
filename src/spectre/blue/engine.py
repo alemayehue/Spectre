@@ -200,7 +200,11 @@ class BlueTeam:
                 f.confidence = min(f.confidence, decision.confidence)
                 report.dismissed.append(f)
                 continue
-            if decision.severity != f.severity:
+            # A model may raise severity but never lower it on a finding that is not being
+            # dismissed. Small models are unreliable severity raters, and one that quietly
+            # relabels a confirmed reachable injection as "low" is worse than no triage at
+            # all - the deterministic sink taxonomy is the floor.
+            if decision.severity.rank > f.severity.rank:
                 f.severity = decision.severity
             if decision.confidence:
                 f.confidence = max(f.confidence, decision.confidence)

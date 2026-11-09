@@ -62,9 +62,11 @@ class EvalScore:
     fixtures: list[FixtureScore] = field(default_factory=list)
     must_exploit_cwes: list[str] = field(default_factory=list)
     exploited_cwes: list[str] = field(default_factory=list)
+    attempted_cwes: list[str] = field(default_factory=list)
     tokens_spent: int = 0
-    # Red coverage is only meaningful when the red team actually ran. A blue-only eval
-    # must not be marked FAIL for lacking exploit results it never attempted.
+    # Red coverage is only meaningful when the red team actually ran against the fixtures.
+    # A blue-only eval - or a loop pointed at some other target - must not be marked FAIL
+    # for lacking exploit results it never had the opportunity to produce.
     red_evaluated: bool = False
 
     @property
@@ -78,11 +80,20 @@ class EvalScore:
         return sum(f.false_positive_count for f in self.fixtures)
 
     @property
-    def red_coverage(self) -> float:
+    def required_cwes(self) -> list[str]:
+        """Required exploitations that red actually had a chance to attempt."""
         if not self.red_evaluated or not self.must_exploit_cwes:
+            return []
+        attempted = set(self.attempted_cwes)
+        return [c for c in self.must_exploit_cwes if not attempted or c in attempted]
+
+    @property
+    def red_coverage(self) -> float:
+        required = self.required_cwes
+        if not required:
             return 1.0
-        hit = sum(1 for c in self.must_exploit_cwes if c in self.exploited_cwes)
-        return hit / len(self.must_exploit_cwes)
+        hit = sum(1 for c in required if c in self.exploited_cwes)
+        return hit / len(required)
 
     @property
     def passed(self) -> bool:
@@ -114,6 +125,7 @@ class EvalScore:
             "false_positives": self.false_positives,
             "red_coverage": round(self.red_coverage, 4),
             "must_exploit": self.must_exploit_cwes,
+            "attempted": self.attempted_cwes,
             "exploited": self.exploited_cwes,
             "tokens_spent": self.tokens_spent,
             "fixtures": [f.as_dict() for f in self.fixtures],
@@ -193,6 +205,7 @@ def run_eval(
     *,
     use_llm: bool = False,
     exploited_cwes: list[str] | None = None,
+    attempted_cwes: list[str] | None = None,
 ) -> EvalScore:
     cfg = cfg or Config(semgrep=False, osv=False)
     cfg.ensure_dirs()
@@ -200,6 +213,7 @@ def run_eval(
     cache = Cache(cfg.cache_dir / "eval.db", enabled=False)  # never let eval read a warm cache
     score = EvalScore(
         exploited_cwes=exploited_cwes or [],
+        attempted_cwes=attempted_cwes or [],
         red_evaluated=exploited_cwes is not None,
     )
 

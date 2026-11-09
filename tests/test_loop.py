@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from spectre.loop.gate import run_eval
-from spectre.loop.learn import Learner
+from spectre.loop.learn import Learner, Proposal
 from spectre.models import Attempt, Finding, Outcome, Severity
 
 
@@ -40,6 +40,94 @@ def test_eval_never_reads_a_warm_cache(cfg):
     """Scoring must measure the harness as configured, not a cached earlier verdict."""
     a, b = run_eval(cfg), run_eval(cfg)
     assert a.composite() == b.composite()
+
+
+def test_red_coverage_is_scoped_to_what_was_actually_attempted(cfg):
+    """Pointing the loop at a target that never exercised a required CWE must not read as
+    a red-team failure - that reported FAIL for a run with nothing to attack."""
+    baseline = run_eval(cfg)
+    assert baseline.red_coverage == 1.0, "a blue-only eval should not be scored on red"
+
+    # Red ran, but only against defended code: no required class was even attempted.
+    scoped = run_eval(cfg, exploited_cwes=[], attempted_cwes=["CWE-862"])
+    assert scoped.red_coverage == 1.0, scoped.as_dict()
+    assert scoped.passed
+
+    # Red attempted a required class and failed it - a real coverage failure.
+    missed = run_eval(cfg, exploited_cwes=[], attempted_cwes=["CWE-78"])
+    assert missed.red_coverage < 1.0
+    assert not missed.passed
+
+    # Red attempted a required class and proved it.
+    proved = run_eval(cfg, exploited_cwes=["CWE-78"], attempted_cwes=["CWE-78"])
+    assert proved.red_coverage == 1.0 and proved.passed
+
+
+def test_inert_signatures_echoed_from_the_exploit_report_are_rejected(cfg, ledger, tmp_path):
+    """Observed failure mode: a small model returns the judge's impact text as the
+    'pattern'. It matches no source, moves no metric, and would otherwise be accepted as
+    harmless while invalidating the checker cache on every round."""
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "app.py").write_text("from flask import redirect, request\n"
+                                "def go():\n    return redirect(request.args.get('n'))\n")
+    learner = Learner(cfg, ledger, root=root)
+    baseline = run_eval(cfg)
+    prop = Proposal(
+        kind="blue_signature",
+        payload={"id": "inert", "cwe": "CWE-601",
+                 "pattern": "application redirected the user to an external host",
+                 "title": "echoed prose", "severity": "high", "confidence": 0.9,
+                 "scope": "line", "enabled": True, "proven_file": "app.py"},
+        rationale="model echoed the impact text",
+    )
+    result = learner._try_promote(prop, baseline)
+    assert not result.accepted
+    assert "prose" in result.reason or "inert" in result.reason
+
+
+def test_a_signature_that_does_not_fire_at_the_proven_site_is_rejected(
+    cfg, ledger, tmp_path
+):
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "app.py").write_text("import os\ndef h(q):\n    os.system('ls ' + q)\n")
+    learner = Learner(cfg, ledger, root=root)
+    prop = Proposal(
+        kind="blue_signature",
+        payload={"id": "misses", "cwe": "CWE-78", "pattern": r"subprocess\.Popen\s*\(",
+                 "title": "wrong sink", "severity": "high", "confidence": 0.9,
+                 "scope": "line", "enabled": True, "proven_file": "app.py"},
+        rationale="plausible regex, wrong call",
+    )
+    result = learner._try_promote(prop, run_eval(cfg))
+    assert not result.accepted and "inert" in result.reason
+
+
+def test_a_signature_that_fires_at_the_proven_site_is_accepted(cfg, ledger, tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "app.py").write_text("import os\ndef h(q):\n    os.system('ls ' + q)\n")
+    learner = Learner(cfg, ledger, root=root)
+    prop = Proposal(
+        kind="blue_signature",
+        payload={"id": "fires", "cwe": "CWE-78", "pattern": r"os\.system\s*\(",
+                 "title": "os.system sink", "severity": "high", "confidence": 0.8,
+                 "scope": "line", "enabled": True, "proven_file": "app.py"},
+        rationale="proven sink",
+    )
+    result = learner._try_promote(prop, run_eval(cfg))
+    assert result.accepted, result.reason
+
+
+def test_signature_ids_do_not_vary_with_python_hash_seed():
+    """`hash()` is salted per process; ids derived from it would defeat dedup and stack
+    duplicate signatures on every run."""
+    from spectre.loop.learn import _stable_id
+
+    assert _stable_id("os.system\\s*\\(") == _stable_id("os.system\\s*\\(")
+    assert len(_stable_id("x")) == 8
+    assert _stable_id("a") != _stable_id("b")
 
 
 def test_composite_penalises_false_positives_more_than_misses(cfg):

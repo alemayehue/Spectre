@@ -228,3 +228,61 @@ def test_disabled_cache_never_hits(cfg):
     assert cache.get_graph(sha256_text("x")) is None
     assert cache.stats.graph_hits == 0
     cache.close()
+
+
+def test_taxonomy_fingerprint_is_stable_across_processes():
+    """Regression guard: SANITIZERS holds sets, and `str(set)` ordering follows
+    PYTHONHASHSEED. An unstable fingerprint silently defeats the checker cache on every
+    run, which breaks the core 'each run gets cheaper' guarantee.
+    """
+    import os
+    import subprocess
+    import sys
+
+    code = ("from spectre.blue.checkers import PARSER_FINGERPRINT;"
+            "print(PARSER_FINGERPRINT)")
+    digests = set()
+    for seed in ("0", "1", "12345"):
+        out = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True,
+            env={**os.environ, "PYTHONHASHSEED": seed}, timeout=120,
+        )
+        assert out.returncode == 0, out.stderr
+        digests.add(out.stdout.strip())
+    assert len(digests) == 1, f"fingerprint varied with PYTHONHASHSEED: {digests}"
+
+
+def test_checker_cache_hits_on_a_second_process(cfg, vuln_dir):
+    """The cache must survive process boundaries - that is the case that actually matters
+    for `spectre scan` followed later by another `spectre scan`."""
+    import subprocess
+    import sys
+
+    code = (
+        "from pathlib import Path\n"
+        "from spectre.cache import Cache\n"
+        "from spectre.config import Config\n"
+        "from spectre.graph import GraphBuilder\n"
+        "from spectre.blue import BlueTeam\n"
+        f"cfg = Config(workdir=Path({str(cfg.workdir)!r}), semgrep=False, osv=False)\n"
+        "cfg.ensure_dirs()\n"
+        f"root = Path({str(vuln_dir)!r})\n"
+        "c = Cache(cfg.db_path)\n"
+        "g = GraphBuilder(root, c).build()\n"
+        "BlueTeam(cfg, cache=c).analyse(g, root, use_llm=False)\n"
+        "s = c.stats\n"
+        "print(f'{s.checker_hits},{s.checker_misses}')\n"
+        "c.close()\n"
+    )
+    first = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                           text=True, timeout=300)
+    assert first.returncode == 0, first.stderr
+    assert first.stdout.strip().startswith("0,"), "first run should all be misses"
+
+    second = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                            text=True, timeout=300)
+    assert second.returncode == 0, second.stderr
+    hits, misses = (int(x) for x in second.stdout.strip().split(","))
+    assert hits > 0 and misses == 0, (
+        f"checker cache did not hit across processes: hits={hits} misses={misses}"
+    )
