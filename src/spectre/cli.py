@@ -22,7 +22,7 @@ from .llm.client import Router
 from .loop.gate import run_eval
 from .loop.ledger import Ledger
 from .loop.orchestrator import Orchestrator
-from .models import Severity
+from .models import Outcome, Severity
 
 app = typer.Typer(
     add_completion=False, no_args_is_help=True,
@@ -549,6 +549,7 @@ def cost(
 def tactics(
     config: str | None = typer.Option(None, "--config", "-c"),
     workdir: str | None = typer.Option(None, "--workdir"),
+    min_tries: int = typer.Option(2, "--min-tries"),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
     """Show which techniques worked on which structures - the red team's memory."""
@@ -558,20 +559,123 @@ def tactics(
     if json_out:
         console.print_json(json.dumps(stats))
         return
-    rows = sorted(stats.items(), key=lambda kv: (-kv[1]["win_rate"], -kv[1]["tries"]))
-    t = _table(
-        "Tactic performance",
-        "cwe", "technique", "structure",
-        ("tries", _NUM), ("wins", _NUM), ("rate", _NUM),
-    )
-    for key, s in rows[:80]:
+
+    base: dict[str, dict] = {}
+    structured: dict[str, list[tuple[str, dict]]] = {}
+    for key, s in stats.items():
         parts = key.split("|")
-        rate = s["win_rate"]
-        style = "red" if rate >= 0.6 else ("yellow" if rate > 0 else "dim")
-        t.add_row(parts[0], parts[1] if len(parts) > 1 else "",
-                  parts[2] if len(parts) > 2 else "any",
-                  str(s["tries"]), str(s["exploited"]), f"[{style}]{rate:.0%}[/{style}]")
+        if len(parts) < 2:
+            continue
+        tech_key = f"{parts[0]}|{parts[1]}"
+        if len(parts) == 2:
+            base[tech_key] = s
+        else:
+            structured.setdefault(tech_key, []).append((parts[2], s))
+
+    def style(rate: float) -> str:
+        return "red" if rate >= 0.6 else ("yellow" if rate > 0 else "dim")
+
+    t = _table(
+        "Tactic performance (aggregate)",
+        "cwe", "technique", ("tries", _NUM), ("wins", _NUM),
+        ("blocked", _NUM), ("rate", _NUM),
+    )
+    for key, s in sorted(base.items(), key=lambda kv: (-kv[1]["win_rate"], -kv[1]["tries"])):
+        if s["tries"] < min_tries:
+            continue
+        cwe, tech = key.split("|")
+        t.add_row(cwe, tech, str(s["tries"]), str(s["exploited"]), str(s["blocked"]),
+                  f"[{style(s['win_rate'])}]{s['win_rate']:.0%}[/{style(s['win_rate'])}]")
     console.print(t)
+
+    # Structure rows only earn a line when they disagree with the aggregate. On a fixture
+    # where every handler is an unauthenticated entrypoint all five features restate the
+    # same number, which buries the signal the view exists to show.
+    divergent = []
+    for key, rows in structured.items():
+        b = base.get(key)
+        for feature, s in rows:
+            if s["tries"] < min_tries or b is None:
+                continue
+            if abs(s["win_rate"] - b["win_rate"]) >= 0.15:
+                divergent.append((key, feature, s, b))
+    if divergent:
+        t2 = _table(
+            "Structure-conditioned signals (differ from aggregate by >=15pp)",
+            "cwe", "technique", "structure", ("tries", _NUM),
+            ("rate", _NUM), ("vs base", _NUM),
+        )
+        for key, feature, s, b in sorted(divergent,
+                                         key=lambda r: -abs(r[2]["win_rate"] - r[3]["win_rate"])):
+            cwe, tech = key.split("|")
+            delta = s["win_rate"] - b["win_rate"]
+            colour = "red" if delta > 0 else "cyan"
+            t2.add_row(cwe, tech, feature, str(s["tries"]),
+                       f"{s['win_rate']:.0%}", f"[{colour}]{delta:+.0%}[/{colour}]")
+        console.print(t2)
+    else:
+        console.print(
+            "[dim]No structure-conditioned signal yet: every attempted target had the same "
+            "shape, so per-feature rates merely restate the aggregate. Structural divergence "
+            "appears once a codebase mixes authenticated and unauthenticated, exposed and "
+            "internal handlers.[/dim]"
+        )
+
+
+@app.command()
+def bypasses(
+    config: str | None = typer.Option(None, "--config", "-c"),
+    workdir: str | None = typer.Option(None, "--workdir"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Show model-authored bypass attempts and the payloads they produced.
+
+    This is the adversarial-learning audit trail: what the reason tier invented when a
+    stock technique was blocked, and whether it actually worked.
+    """
+    cfg = _load(config, workdir)
+    ledger = Ledger(cfg.ledger_path)
+    attempts = [a for a in ledger.attempts() if a.technique.endswith("+bypass")]
+    events = [
+        r for r in ledger.rows("event") if r.get("stage") == "red.bypass"
+    ]
+    if json_out:
+        console.print_json(json.dumps({
+            "attempts": [a.model_dump(mode="json") for a in attempts],
+            "declined": [e.get("note", "") for e in events],
+        }))
+        return
+    declined = [e.get("note", "") for e in events if "judged the control sufficient" in e.get("note", "")]
+
+    t = _table(
+        f"Model-authored bypasses ({len(attempts)} executed)",
+        ("round", _NUM), "cwe", "technique", ("outcome", _NOWRAP), "payload", "result",
+    )
+    for a in sorted(attempts, key=lambda x: (x.round, x.cwe)):
+        st = OUT_STYLE.get(a.outcome.value, "dim")
+        t.add_row(
+            str(a.round), a.cwe, a.technique.replace("+bypass", "")[:22],
+            f"[{st}]{a.outcome.value}[/{st}]",
+            (a.payload or "(not recorded)")[:44], (a.impact or "")[:44],
+        )
+    console.print(t)
+    if declined:
+        console.print(Panel(
+            "\n".join(f"• {d[:150]}" for d in declined[:10]),
+            title=f"Declined - model judged the control sufficient ({len(declined)})",
+            border_style="green",
+        ))
+    won = [a for a in attempts if a.outcome == Outcome.exploited]
+    if won:
+        console.print(Panel(
+            "\n".join(
+                f"[bold]{a.cwe}[/bold] on {a.symbol.split('.')[-1]} (round {a.round})\n"
+                f"  payload: [yellow]{a.payload[:200]}[/yellow]\n"
+                f"  impact:  {a.impact[:160]}"
+                for a in won[:6]
+            ),
+            title=f"Successful bypasses ({len(won)})", border_style="red",
+        ))
 
 
 @app.command()

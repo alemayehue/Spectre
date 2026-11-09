@@ -181,6 +181,10 @@ class Attempt(BaseModel):
     line: int = 0
     severity: str = ""
     title: str = ""
+    # The payload that produced this outcome. For a model-authored bypass this is the most
+    # valuable artifact of the run - a novel technique that actually worked - and it is
+    # unrecoverable from the exploit code once the container is torn down.
+    payload: str = ""
     structure_features: dict[str, Any] = Field(default_factory=dict)
 
 

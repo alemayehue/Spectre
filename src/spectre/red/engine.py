@@ -180,6 +180,34 @@ def _benign_payload(inject_kind: str) -> Any:
     return "1"
 
 
+# Small models frequently answer a request for a payload with a schema placeholder rather
+# than an actual attack string. Running one costs a container start-up and records a
+# misleading "failed" that the strategy then treats as evidence about the technique.
+_PLACEHOLDER_RE = re.compile(
+    r"""(?ix)^\s*(?:
+          <[^>]{0,40}>            # <string>, <payload>, <insert here>
+        | \{[^}]{0,40}\}          # {payload}
+        | \[[^\]]{0,40}\]         # [payload]
+        | (?:todo|tbd|n/?a|none|null|nil|example|placeholder|your[_-]?payload)\b.*
+        | \.{3}                   # ...
+        | x{2,}                   # xxxx
+        | -{1,}
+        )\s*$""",
+)
+
+
+def _is_placeholder_payload(payload: str) -> bool:
+    """True when the 'payload' is a stand-in rather than something worth executing."""
+    p = payload.strip()
+    if len(p) < 2:
+        return True
+    if _PLACEHOLDER_RE.match(p):
+        return True
+    # A payload with no metacharacter, separator, or traversal element cannot alter the
+    # behaviour of any sink in the arsenal.
+    return not re.search(r"""['";`|&$<>\\/%{}\[\]()=*+\-\s]""", p)
+
+
 class RedTeam:
     def __init__(
         self,
@@ -310,6 +338,10 @@ class RedTeam:
             finding_id=finding.id, file=finding.file,
             symbol=(target.symbol.qualified if target.symbol else finding.symbol_id),
             line=finding.line, severity=finding.severity.value, title=finding.title,
+            # Record the payload that was actually sent, not the template's: a bypass
+            # attempt overwrites it, and that variant is the interesting one.
+            payload=(payload_override if payload_override is not None
+                     else exploit.payload)[:600],
             structure_features=target.features,
         )
         self.ledger.record_attempt(run_id, attempt)
@@ -425,6 +457,14 @@ class RedTeam:
             if not isinstance(payload, str) or not payload.strip():
                 continue
             payload = payload.strip()[:600]
+            if _is_placeholder_payload(payload):
+                self.ledger.record_event(
+                    run_id, "red.bypass",
+                    f"model returned a placeholder rather than a payload "
+                    f"({payload[:40]!r}) for {finding.cwe}; skipped",
+                    finding_id=fid,
+                )
+                continue
 
             target = _Target(
                 module=(graph.symbols[finding.symbol_id].file.replace("/", ".").removesuffix(".py")

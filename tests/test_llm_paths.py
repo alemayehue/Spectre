@@ -350,6 +350,68 @@ def test_no_bypass_when_a_stock_technique_already_succeeded(
     assert not router.calls
 
 
+@pytest.mark.parametrize(
+    "payload",
+    ["<string>", "<payload>", "{payload}", "[insert payload here]", "TODO", "N/A",
+     "none", "null", "...", "xxxx", "example", "your_payload", "-", ""],
+)
+def test_placeholder_payloads_are_rejected(payload):
+    """A small model answering with a schema placeholder must not cost a container run,
+    and must not be recorded as a 'failed' attempt that the strategy then learns from."""
+    from spectre.red.engine import _is_placeholder_payload
+
+    assert _is_placeholder_payload(payload), f"{payload!r} should be treated as a placeholder"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "' OR '1'='1",
+        "../../../../etc/passwd",
+        "; touch /tmp/x",
+        "$(id)",
+        "{{7*7}}",
+        "http://169.254.169.254/",
+        "javascript:alert(1)",
+    ],
+)
+def test_real_payloads_are_not_mistaken_for_placeholders(payload):
+    from spectre.red.engine import _is_placeholder_payload
+
+    assert not _is_placeholder_payload(payload), f"{payload!r} is a genuine payload"
+
+
+def test_placeholder_bypass_is_skipped_and_recorded(
+    cfg, ledger, vuln_dir, cache, vuln_graph, monkeypatch
+):
+    graph, query = vuln_graph
+    findings = BlueTeam(cfg, cache=cache).analyse(graph, vuln_dir, use_llm=False).findings
+    target = next(f for f in findings if f.cwe == "CWE-89" and f.slice_id)
+    router = StubRouter({"reason": '{"payload":"<string>","rationale":"r",'
+                                   '"control_is_sufficient":false}'})
+    team = RedTeam(cfg, ledger, root=vuln_dir, router=router, budget=Budget())
+    from spectre.red.engine import RedReport
+
+    report = RedReport(round=1, budget=team.budget)
+    report.attempts.append(Attempt(
+        id="a_ph", exploit_id="e_ph", signature="s_ph", outcome=Outcome.blocked,
+        cwe="CWE-89", technique="tautology-auth-bypass", finding_id=target.id,
+        impact="blocked", file=target.file, symbol="app.get_user",
+    ))
+    report.exploits.append(Exploit(
+        id="e_ph", finding_id=target.id, cwe="CWE-89", technique="tautology-auth-bypass",
+        hypothesis="", code="PAYLOAD = 'x'\n", payload="x",
+    ))
+    monkeypatch.setattr(team, "_ensure_sandbox", lambda run_id: True)
+    executed = []
+    monkeypatch.setattr(team, "_execute", lambda *a, **k: executed.append(a))
+    team._attempt_bypasses(report, {target.id: ["tautology-auth-bypass"]}, graph, query,
+                           {target.id: target}, 1, "test")
+    assert not executed, "a placeholder payload was executed in the sandbox"
+    notes = [r.get("note", "") for r in ledger.rows("event") if r.get("stage") == "red.bypass"]
+    assert any("placeholder" in n for n in notes), "skipping a placeholder was not recorded"
+
+
 def test_bypass_budget_is_tracked(cfg, ledger, vuln_dir, cache, vuln_graph, monkeypatch):
     graph, query = vuln_graph
     findings = BlueTeam(cfg, cache=cache).analyse(graph, vuln_dir, use_llm=False).findings
