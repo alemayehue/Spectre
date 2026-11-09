@@ -101,6 +101,12 @@ class TaintSlice(BaseModel):
     flow: list[str] = Field(default_factory=list)  # variable names the taint passes through
     sanitized: bool = False
     sanitizer: str | None = None
+    # Which positional parameter of the vulnerable function carries the taint, when the
+    # flow was resolved across a call boundary. `findUser(db, name)` is injected at
+    # index 1, not 0 - without this the red team feeds the payload to the wrong argument
+    # and records a syntax error as a defensive success.
+    param_index: int | None = None
+    param_arity: int | None = None
 
     @property
     def code(self) -> str:

@@ -16,7 +16,7 @@ from rich.table import Table
 from . import __version__
 from .cache import Cache
 from .config import DEFAULT_CONFIG_YAML, Config
-from .graph import GraphBuilder, GraphQuery
+from .graph import GraphQuery, builder_for, detect_languages
 from .llm.budget import Budget
 from .llm.client import Router
 from .loop.gate import run_eval
@@ -67,6 +67,43 @@ def _load(config: str | None, workdir: str | None) -> Config:
     cfg.root = Path.cwd()
     cfg.ensure_dirs()
     return cfg
+
+
+def _graph_language(graph) -> str:
+    """Infer the language from the files actually in the graph.
+
+    Deriving it from the graph rather than re-detecting from disk keeps the red team's
+    arsenal and sandbox image consistent with what blue analysed, even if the target
+    changed between the two stages.
+    """
+    from .graph import TS_EXTENSIONS
+
+    if any(Path(f).suffix in TS_EXTENSIONS for f in graph.files):
+        return "typescript"
+    return "python"
+
+
+def _build_graph(root: Path, cache, language: str | None = None):
+    """Build the property graph, choosing the parser by language.
+
+    Announces what it detected: scanning a TypeScript project with the Python parser
+    silently finds nothing, which reads exactly like a clean codebase.
+    """
+    counts = detect_languages(root)
+    chosen = language
+    if chosen is None:
+        chosen = "typescript" if counts["typescript"] > counts["python"] else "python"
+    if counts[chosen] == 0 and sum(counts.values()) > 0:
+        other = "python" if chosen == "typescript" else "typescript"
+        err.print(
+            f"no {chosen} sources under {root} (found {counts}); "
+            f"pass --language {other} to override detection"
+        )
+    console.print(
+        f"[dim]language: {chosen} "
+        f"({counts['python']} py, {counts['typescript']} ts/js)[/dim]"
+    )
+    return builder_for(root, cache, language=chosen).build()
 
 
 def _resolve_target(target: str, cfg: Config) -> Path:
@@ -137,6 +174,10 @@ def map(
     target: str = typer.Argument(..., help="Codebase directory to map"),
     config: str | None = typer.Option(None, "--config", "-c"),
     workdir: str | None = typer.Option(None, "--workdir"),
+    language: str | None = typer.Option(
+        None, "--language", "-l",
+        help="python | typescript. Auto-detected from file counts when omitted.",
+    ),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
     """Build (or refresh) the cached code property graph."""
@@ -144,7 +185,7 @@ def map(
     root = _resolve_target(target, cfg)
     started = time.time()
     cache = Cache(cfg.db_path, enabled=cfg.cache_graph)
-    graph = GraphBuilder(root, cache if cfg.cache_graph else None).build()
+    graph = _build_graph(root, cache if cfg.cache_graph else None, language)
     q = GraphQuery(graph)
     st = graph.stats()
     ms = int((time.time() - started) * 1000)
@@ -172,6 +213,7 @@ def scan(
     config: str | None = typer.Option(None, "--config", "-c"),
     workdir: str | None = typer.Option(None, "--workdir"),
     no_llm: bool = typer.Option(False, "--no-llm", help="Deterministic triage only"),
+    language: str | None = typer.Option(None, "--language", "-l"),
     min_severity: str = typer.Option("low", "--min-severity"),
     max_rows: int = typer.Option(60, "--max-rows"),
     json_out: bool = typer.Option(False, "--json"),
@@ -189,7 +231,7 @@ def scan(
     if router:
         _warn_no_model(cfg)
 
-    graph = GraphBuilder(root, cache if cfg.cache_graph else None).build()
+    graph = _build_graph(root, cache if cfg.cache_graph else None, language)
     report = BlueTeam(cfg, router=router, cache=cache, budget=budget).analyse(
         graph, root, use_llm=not no_llm
     )
@@ -236,6 +278,7 @@ def red(
     limit: int = typer.Option(12, "--limit", help="Max exploits this round"),
     round_no: int = typer.Option(1, "--round"),
     no_llm: bool = typer.Option(False, "--no-llm", help="No model-authored bypasses"),
+    language: str | None = typer.Option(None, "--language", "-l"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Plan only; do not execute"),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
@@ -254,12 +297,13 @@ def red(
     if router:
         _warn_no_model(cfg)
 
-    graph = GraphBuilder(root, cache if cfg.cache_graph else None).build()
+    graph = _build_graph(root, cache if cfg.cache_graph else None, language)
     findings = BlueTeam(cfg, router=router, cache=cache, budget=budget).analyse(
         graph, root, use_llm=not no_llm
     ).findings
 
-    team = RedTeam(cfg, ledger, root=root, router=router, budget=budget)
+    team = RedTeam(cfg, ledger, root=root, router=router, budget=budget,
+                   language=_graph_language(graph))
     if dry_run:
         cands = team.strategy.plan(findings, graph, GraphQuery(graph), limit=limit)
         t = _table(
@@ -316,6 +360,7 @@ def loop(
     config: str | None = typer.Option(None, "--config", "-c"),
     workdir: str | None = typer.Option(None, "--workdir"),
     limit: int = typer.Option(12, "--limit"),
+    language: str | None = typer.Option(None, "--language", "-l"),
     no_llm: bool = typer.Option(False, "--no-llm"),
     no_learn: bool = typer.Option(False, "--no-learn"),
     json_out: bool = typer.Option(False, "--json"),
@@ -332,7 +377,8 @@ def loop(
     if router:
         _warn_no_model(cfg)
 
-    orch = Orchestrator(cfg, root, router=router, ledger=ledger, cache=cache, budget=budget)
+    orch = Orchestrator(cfg, root, router=router, ledger=ledger, cache=cache,
+                        budget=budget, language=language)
     report = orch.run(rounds=rounds, use_llm=not no_llm,
                       learn_between_rounds=not no_learn, limit=limit)
     orch.close()
@@ -686,10 +732,16 @@ def viz(
     port: int = typer.Option(8765, "--port", "-p"),
     host: str = typer.Option("127.0.0.1", "--host"),
     nodes: int = typer.Option(400, "--nodes", help="Node budget for the force layout"),
+    language: str | None = typer.Option(None, "--language", "-l"),
     all_nodes: bool = typer.Option(False, "--all", help="Render every symbol (slow)"),
     no_browser: bool = typer.Option(False, "--no-browser"),
     export_only: str | None = typer.Option(None, "--export-only",
                                               help="Write the JSON bundle here and exit"),
+    standalone: str | None = typer.Option(
+        None, "--standalone",
+        help="Write one self-contained HTML file (three.js and data inlined) and exit. "
+             "Opens by double-clicking; needs no server and no network.",
+    ),
 ) -> None:
     """Serve the 3D attack-surface and trace-replay dashboard."""
     from .viz import export_bundle
@@ -699,14 +751,17 @@ def viz(
     root = _resolve_target(target, cfg)
     cache = Cache(cfg.db_path, enabled=cfg.cache_graph)
     ledger = Ledger(cfg.ledger_path)
-    graph = GraphBuilder(root, cache if cfg.cache_graph else None).build()
+    graph = _build_graph(root, cache if cfg.cache_graph else None, language)
 
     # Scan live rather than trusting the ledger: the blue pass is content-hash cached and
     # token-free by default, and it carries severity, line, and title accurately. Attempts
     # still come from the ledger, so previous rounds remain replayable.
     from .blue import BlueTeam
 
-    findings = BlueTeam(cfg, cache=cache).analyse(graph, root, use_llm=False).findings
+    report = BlueTeam(cfg, cache=cache).analyse(graph, root, use_llm=False)
+    # Include dismissed findings too: showing what the harness examined and cleared, and
+    # which control cleared it, is as informative as showing what it flagged.
+    findings = list(report.findings) + list(report.dismissed)
     if not findings:
         findings = _findings_from_ledger(ledger)
 
@@ -716,6 +771,20 @@ def viz(
         include_all=all_nodes, target=str(root),
     )
     cache.close()
+    if standalone:
+        import json as _json
+
+        from .viz.standalone import build_standalone, standalone_size_note
+
+        out = build_standalone(_json.loads(data_path.read_text()), Path(standalone))
+        console.print(Panel(
+            f"[bold]{out}[/bold]  ({standalone_size_note(out)})\n"
+            f"{len(graph.symbols)} symbols mapped · {len(findings)} findings · "
+            f"{len(ledger.attempts())} recorded attempts\n"
+            "Self-contained: opens by double-clicking, no server or network needed.",
+            title="Standalone 3D dashboard", border_style="cyan",
+        ))
+        return
     if export_only:
         Path(export_only).write_text(data_path.read_text())
         console.print(f"wrote [bold]{export_only}[/bold]")

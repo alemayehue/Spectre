@@ -23,6 +23,16 @@ from ..llm.client import Router
 from ..loop.ledger import Ledger
 from ..models import Attempt, Exploit, Finding, Outcome, Symbol, TaintSlice, _uid
 from .arsenal import STATIC_ONLY_CWES, Arsenal, discover_env_vars, extract_injection_point
+from .arsenal_ts import (
+    STATIC_ONLY_CWES as TS_STATIC_ONLY_CWES,
+)
+from .arsenal_ts import (
+    TSArsenal,
+    TSContext,
+    build_entropy_poc,
+)
+from .arsenal_ts import discover_env_vars as ts_discover_env_vars
+from .arsenal_ts import module_path_for as ts_module_path_for
 from .judge import Judge, Verdict
 from .sandbox import Sandbox, SandboxResult
 from .strategy import Candidate, RedStrategy
@@ -276,6 +286,10 @@ class _Target:
     features: dict[str, Any]
     inject_kind: str
     inject_param: str
+    # TypeScript only: which positional parameter carries the taint, and how many the
+    # function expects. The Node harness fills the rest with recording stubs.
+    param_index: int = 0
+    param_arity: int = 1
 
 
 def _benign_payload(inject_kind: str) -> Any:
@@ -333,6 +347,7 @@ class RedTeam:
         router: Router | None = None,
         budget: Budget | None = None,
         sandbox: Sandbox | None = None,
+        language: str = "python",
     ):
         self.cfg = cfg
         self.ledger = ledger
@@ -341,7 +356,11 @@ class RedTeam:
         self.budget = budget or Budget()
         self.sandbox = sandbox or Sandbox(cfg.sandbox)
         self.judge = Judge(router=router, budget=self.budget)
-        self.arsenal = Arsenal()
+        self.language = language
+        self.is_node = language in ("typescript", "javascript", "ts", "js", "node")
+        # Both arsenals expose `for_cwe` and share the `Template` type, so the strategy,
+        # ledger, and learning loop work identically on either language.
+        self.arsenal = TSArsenal() if self.is_node else Arsenal()
         self.strategy = RedStrategy(ledger, self.arsenal, cfg)
         self._sandbox_ready: bool | None = None
         self._env_dummies: dict[str, str] = {}
@@ -362,21 +381,31 @@ class RedTeam:
         if not candidates:
             return report
 
-        self._env_dummies = discover_env_vars(self.root)
+        self._env_dummies = (ts_discover_env_vars(self.root) if self.is_node
+                             else discover_env_vars(self.root))
         sandbox_ready = self._ensure_sandbox(run_id)
         finding_index = {f.id: f for f in findings}
         per_finding_tried: dict[str, list[str]] = {}
 
         for cand in candidates:
             target = self._resolve_target(cand, graph)
-            exploit = self.arsenal.build(
-                cand.finding, cand.template, slice_=target.slice,
-                module=target.module, func=target.func,
-                inject_kind=target.inject_kind, inject_param=target.inject_param,
-                hypothesis=cand.template.summary, author_model="arsenal",
-                structure_features=target.features, env_dummies=self._env_dummies,
-                benign_payload=_benign_payload(target.inject_kind),
-            )
+            if self.is_node:
+                exploit = self.arsenal.build(
+                    cand.finding, cand.template,
+                    TSContext(module_path=target.module, func=target.func,
+                              param_index=target.param_index, param_arity=target.param_arity),
+                    hypothesis=cand.template.summary, author_model="arsenal",
+                    structure_features=target.features,
+                )
+            else:
+                exploit = self.arsenal.build(
+                    cand.finding, cand.template, slice_=target.slice,
+                    module=target.module, func=target.func,
+                    inject_kind=target.inject_kind, inject_param=target.inject_param,
+                    hypothesis=cand.template.summary, author_model="arsenal",
+                    structure_features=target.features, env_dummies=self._env_dummies,
+                    benign_payload=_benign_payload(target.inject_kind),
+                )
             report.exploits.append(exploit)
             attempt, verdict = self._execute(
                 exploit, cand.finding, target, sandbox_ready, round_no, run_id
@@ -397,6 +426,19 @@ class RedTeam:
         sym: Symbol | None = ctx.get("symbol") or graph.symbols.get(cand.finding.symbol_id)
         sl: TaintSlice | None = ctx.get("slice")
         finding = cand.finding
+        if self.is_node:
+            # The Node harness requires the file by absolute in-container path and calls
+            # the exported function directly, injecting at the parameter position the
+            # interprocedural join identified.
+            rel = sym.file if sym is not None else finding.file
+            func = sym.name if sym is not None else finding.symbol_id
+            arity = sl.param_arity if (sl and sl.param_arity) else None
+            return _Target(
+                module=ts_module_path_for(rel), func=func, symbol=sym, slice=sl,
+                features=ctx.get("features") or {}, inject_kind="argv", inject_param="",
+                param_index=int(sl.param_index) if (sl and sl.param_index is not None) else 0,
+                param_arity=int(arity) if arity else 1,
+            )
         if sym is not None:
             module = sym.file.replace("/", ".").removesuffix(".py")
             func = RedStrategy._func_name(sym, graph)
@@ -415,7 +457,7 @@ class RedTeam:
         if not self.cfg.sandbox.enabled:
             self._sandbox_ready = False
             return False
-        ok, msg = self.sandbox.ensure_image()
+        ok, msg = self.sandbox.ensure_image(self.language)
         self._sandbox_ready = ok
         self.ledger.record_event(run_id, "red.sandbox", msg, ok=ok)
         return ok
@@ -431,7 +473,7 @@ class RedTeam:
         if payload_override is not None:
             code = self._substitute_payload(code, payload_override)
 
-        if finding.cwe in STATIC_ONLY_CWES:
+        if finding.cwe in self._static_only_cwes():
             result = self._static_verify(finding, target, sandbox_ready)
         elif not sandbox_ready:
             result = SandboxResult(
@@ -439,7 +481,7 @@ class RedTeam:
                 error="sandbox unavailable; refusing to execute exploit outside containment",
             )
         else:
-            result = self.sandbox.run(code, self.root)
+            result = self.sandbox.run(code, self.root, language=self.language)
 
         verdict = self.judge.verdict(result, exploit, finding)
         attempt = Attempt(
@@ -462,16 +504,25 @@ class RedTeam:
         self.ledger.record_attempt(run_id, attempt)
         return attempt, verdict
 
+    def _static_only_cwes(self) -> set[str]:
+        return TS_STATIC_ONLY_CWES if self.is_node else STATIC_ONLY_CWES
+
     def _static_verify(
         self, finding: Finding, target: _Target, sandbox_ready: bool
     ) -> SandboxResult:
         """CWE classes whose impact is proven by the source text itself, or by measuring
         the realised keyspace of a security value."""
         if finding.cwe == "CWE-338" and sandbox_ready and target.func:
-            code = ENTROPY_HARNESS.format(
-                module=target.module, func=target.func, env_dummies=self._env_dummies
-            )
-            return self.sandbox.run(code, self.root)
+            if self.is_node:
+                code = build_entropy_poc(
+                    TSContext(module_path=target.module, func=target.func,
+                              param_index=0, param_arity=0)
+                )
+            else:
+                code = ENTROPY_HARNESS.format(
+                    module=target.module, func=target.func, env_dummies=self._env_dummies
+                )
+            return self.sandbox.run(code, self.root, language=self.language)
         if finding.cwe == "CWE-798" and (secret := self._extract_secret(finding)):
             return SandboxResult(
                 executed=False, exit_code=0,
@@ -505,8 +556,14 @@ class RedTeam:
         )
         return (name.group(1) if name else "secret", value.group(1))
 
-    @staticmethod
-    def _substitute_payload(code: str, payload: str) -> str:
+    def _substitute_payload(self, code: str, payload: str) -> str:
+        """Swap the payload literal in a generated PoC, in either language's syntax."""
+        if self.is_node:
+            from .arsenal_ts import _js_literal
+
+            return re.sub(r"^const PAYLOAD = .*$",
+                          f"const PAYLOAD = {_js_literal(payload)};",
+                          code, count=1, flags=re.M)
         return re.sub(r"^PAYLOAD = .*$", f"PAYLOAD = {payload!r}", code, count=1, flags=re.M)
 
     # ---- adversarial adaptation -------------------------------------------
@@ -534,7 +591,7 @@ class RedTeam:
             if base is None:
                 continue
             finding = finding_index.get(fid)
-            if not finding or finding.cwe in STATIC_ONLY_CWES:
+            if not finding or finding.cwe in self._static_only_cwes():
                 continue
             exploit = next((e for e in report.exploits if e.id == base.exploit_id), None)
             if exploit is None:

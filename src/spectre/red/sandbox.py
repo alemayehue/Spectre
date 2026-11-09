@@ -51,6 +51,18 @@ USER spectre
 CMD ["python3"]
 """
 
+# tsx is baked into the image rather than taken from the target: a PoC must not depend on
+# the project under test having a TypeScript runner installed.
+NODE_DOCKERFILE = """\
+FROM node:22-slim
+RUN npm install -g --silent tsx@4.23.15 && \\
+    mkdir -p /tmp/spectre-canary && chmod 1777 /tmp/spectre-canary && \\
+    chown -R node:node /tmp/spectre-canary
+WORKDIR /target
+USER node
+CMD ["node"]
+"""
+
 
 @dataclass
 class SandboxResult:
@@ -85,24 +97,27 @@ class Sandbox:
         except Exception:
             return False
 
-    def ensure_image(self) -> tuple[bool, str]:
-        """Build the sandbox image if absent. Returns (ok, message)."""
+    def ensure_image(self, language: str = "python") -> tuple[bool, str]:
+        """Build the sandbox image for `language` if absent. Returns (ok, message)."""
         if not self.docker_available():
             return False, "docker daemon not reachable"
+        is_node = language in ("typescript", "javascript", "ts", "js", "node")
+        image = self.cfg.node_image if is_node else self.cfg.image
+        dockerfile = NODE_DOCKERFILE if is_node else DOCKERFILE
         try:
             r = subprocess.run(
-                ["docker", "image", "inspect", self.cfg.image],
+                ["docker", "image", "inspect", image],
                 capture_output=True, text=True, timeout=30,
             )
             if r.returncode == 0:
-                return True, f"{self.cfg.image} present"
+                return True, f"{image} present"
         except Exception:
             pass
         with tempfile.TemporaryDirectory(prefix="spectre-build-") as td:
-            (Path(td) / "Dockerfile").write_text(DOCKERFILE)
+            (Path(td) / "Dockerfile").write_text(dockerfile)
             try:
                 build = subprocess.run(
-                    ["docker", "build", "-t", self.cfg.image, td],
+                    ["docker", "build", "-t", image, td],
                     capture_output=True, text=True, timeout=900,
                 )
             except subprocess.TimeoutExpired:
@@ -110,10 +125,13 @@ class Sandbox:
             if build.returncode != 0:
                 tail = (build.stderr or build.stdout or "").strip()[-600:]
                 return False, f"image build failed: {tail}"
-        return True, f"{self.cfg.image} built"
+        return True, f"{image} built"
 
     # ---- execution ---------------------------------------------------------
-    def run(self, poc_code: str, target_dir: Path, *, workdir: Path | None = None) -> SandboxResult:
+    def run(
+        self, poc_code: str, target_dir: Path, *, workdir: Path | None = None,
+        language: str = "python",
+    ) -> SandboxResult:
         if not self.cfg.enabled:
             return SandboxResult(refused=True, error="sandbox disabled by configuration")
         if not self.docker_available():
@@ -121,19 +139,42 @@ class Sandbox:
                 refused=True, error="docker unavailable; refusing to execute exploit on host"
             )
 
+        is_node = language in ("typescript", "javascript", "ts", "js", "node")
         started = time.time()
         tmp = Path(tempfile.mkdtemp(prefix="spectre-run-", dir=workdir))
         try:
             copied, note = self._stage_target(target_dir, tmp / "target")
             if not copied:
                 return SandboxResult(refused=True, error=note)
-            (tmp / "poc.py").write_text(poc_code)
+            poc_name = "poc.cjs" if is_node else "poc.py"
+            (tmp / poc_name).write_text(poc_code)
+
+            image = self.cfg.node_image if is_node else self.cfg.image
+            mounts = [
+                "-v", f"{tmp / 'target'}:/target:ro",
+                "-v", f"{tmp / poc_name}:/work/{poc_name}:ro",
+            ]
+            # A TypeScript target needs its own dependencies to be importable (zod is a
+            # control, not a stub - stubbing it would fake the very thing being tested).
+            # Mounted read-only from the host rather than copied: node_modules is large
+            # and contains no secrets, and the container has no network to exfiltrate
+            # through even if it did.
+            host_modules = target_dir / "node_modules"
+            if is_node and host_modules.is_dir():
+                mounts += ["-v", f"{host_modules.resolve()}:/target/node_modules:ro"]
+
+            if is_node:
+                runner = ["tsx", f"/work/{poc_name}"]
+                workdir_path = "/target"
+            else:
+                runner = ["python3", f"/work/{poc_name}"]
+                workdir_path = "/work"
 
             cmd = [
                 "docker", "run", "--rm",
                 "--network", "none" if not self.cfg.network else "bridge",
                 "--read-only",
-                "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+                "--tmpfs", "/tmp:rw,nosuid,size=64m",
                 "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges",
                 "--memory", f"{self.cfg.memory_mb}m",
@@ -141,11 +182,10 @@ class Sandbox:
                 "--cpus", str(self.cfg.cpus),
                 "--pids-limit", str(self.cfg.pids_limit),
                 "--user", "1000:1000",
-                "--workdir", "/work",
-                "-v", f"{tmp / 'target'}:/target:ro",
-                "-v", f"{tmp / 'poc.py'}:/work/poc.py:ro",
-                self.cfg.image,
-                "python3", "/work/poc.py",
+                "--workdir", workdir_path,
+                *mounts,
+                image,
+                *runner,
             ]
             try:
                 proc = subprocess.run(

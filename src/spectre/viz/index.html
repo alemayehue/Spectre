@@ -77,12 +77,11 @@
   @media (max-width:900px){#app{grid-template-columns:1fr}aside{border-left:0;
     border-top:1px solid var(--line);max-height:44vh}}
 </style>
-<script type="importmap">
-{"imports":{
-  "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
-  "three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"
-}}
-</script>
+<!-- Vendored three.js r137 (MIT, (c) 2010-2022 Three.js Authors). Loaded as classic
+     scripts rather than ES modules so this exact page works both from the local server
+     and as a single self-contained offline file with the library inlined - no CDN. -->
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
 </head>
 <body>
 <div id="app">
@@ -164,9 +163,8 @@
   </footer>
 </div>
 
-<script type="module">
-import * as THREE from 'three';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+<script>
+const OrbitControls = THREE.OrbitControls;
 
 const SEV = [-1,'#64748b', 0,'#94a3b8', 1,'#fcd34d', 2,'#fb923c', 3,'#ef4444', 4,'#dc2626'];
 const SEVC = {'-1':'#64748b','0':'#94a3b8','1':'#fcd34d','2':'#fb923c','3':'#ef4444','4':'#dc2626'};
@@ -184,13 +182,23 @@ let idx=0, playing=false, filter='all', timer=null, pos={};
 const $=s=>document.querySelector(s);
 const el=(t,c,h)=>{const e=document.createElement(t); if(c)e.className=c; if(h!=null)e.innerHTML=h; return e;};
 
-fetch('spectre-data.json').then(r=>{
-  if(!r.ok) throw new Error('HTTP '+r.status);
-  return r.json();
-}).then(boot).catch(e=>{
-  $('#busymsg').textContent='Could not load spectre-data.json — '+e.message;
-  $('#busybar').style.width='100%';
-});
+// Standalone builds inline the payload in a #spectre-data script tag; the served build
+// fetches it. One page, two delivery modes, no divergence to maintain.
+(function load(){
+  const inline = document.getElementById('spectre-data');
+  if (inline && inline.textContent.trim()) {
+    try { boot(JSON.parse(inline.textContent)); return; }
+    catch(e){ $('#busymsg').textContent='Inline data was not valid JSON — '+e.message;
+              $('#busybar').style.width='100%'; return; }
+  }
+  fetch('spectre-data.json').then(r=>{
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return r.json();
+  }).then(boot).catch(e=>{
+    $('#busymsg').textContent='Could not load spectre-data.json — '+e.message;
+    $('#busybar').style.width='100%';
+  });
+})();
 
 function boot(data){
   D=data;

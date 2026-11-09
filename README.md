@@ -1,6 +1,7 @@
 # Spectre
 
-A self-improving **blue team / red team** adversarial security harness for Python codebases.
+A self-improving **blue team / red team** adversarial security harness for **Python and
+TypeScript/Next.js** codebases.
 
 Blue scans a codebase against a pre-loaded vulnerability library. Red reads blue's findings and
 tries to actually exploit them inside a locked-down container. Every outcome is written to an
@@ -33,18 +34,43 @@ against the frozen fixtures.
 
 | Metric | Result |
 |---|---|
-| Frozen eval gate | **recall 100% · 0 false positives · red coverage 100% · composite 1.0000 · PASS** |
-| Vulnerable fixture, `--no-llm` | 26 findings; **19 exploits proven** across 8 CWE classes; **0 tokens** |
-| Benign fixture (control) | **0 confirmed findings, 0 successful exploits** — all 7 defended sinks dismissed |
-| Warm re-run cache | **graph 100% (1/1) · checker 100% (7/7)** |
-| Map 7,538 LOC / 355 symbols | **175 ms** |
-| Test suite | **161 passing** (incl. 9 that execute real exploits in Docker) |
+| Frozen eval gate (4 fixtures, 2 languages) | **recall 100% · 0 false positives · composite 1.0000 · PASS** |
+| Python vulnerable fixture | 26 findings; **19 exploits proven** across 8 CWE classes |
+| Python benign fixture (control) | **0 findings, 0 exploits** — all 7 defended sinks dismissed |
+| TypeScript vulnerable fixture | 10 findings; **21 exploits proven** across 5 CWE classes |
+| TypeScript benign fixture (control) | **0 findings, 0 exploits** — all 6 defended sinks dismissed |
+| Tokens for all of that triage | **0** — every decision mechanically decidable |
+| Warm re-run cache | **graph 100% · checker 100%** |
+| Test suite | **227 passing** (incl. tests that execute real exploits in Docker and Node) |
 | Lint | `ruff check` clean |
 
 Proven exploitations are backed by observation, not assertion: canary files created by injected
-commands, the attacker's marker appearing in the SQL statement SQLite actually executed,
-`/etc/passwd` served from outside the intended directory, a request to `169.254.169.254`, and a
+commands, the attacker's marker appearing in the SQL statement the driver actually executed,
+`/etc/passwd` read from outside the intended directory, a request to `169.254.169.254`, and a
 template engine evaluating `{{7*7}}` to `49`.
+
+## Language support
+
+| | Python | TypeScript / JavaScript |
+|---|---|---|
+| Parser | tree-sitter-python | tree-sitter-typescript (+ TSX) / -javascript |
+| Entry model | Flask/Django/FastAPI decorators, `main()` | Next.js App Router (`app/**/page.tsx`, `route.ts` verbs), Express handlers |
+| Taint | intraprocedural def-use | intraprocedural **+ interprocedural join to a fixpoint** |
+| Controls | parameterised queries, `shell=False`, argv lists, `realpath`+prefix, allowlists | Zod `parse`/`safeParse`, argv arrays, `$1` placeholders, Prisma tagged templates, `path.resolve`+`startsWith`, host allowlists |
+| Sandbox | `python:3.12-slim` + jinja2 | `node:22-slim` + tsx |
+
+The interprocedural join exists because a Next.js route handler is a thin wrapper: `params.id`
+enters in `app/repair/[id]/page.tsx` but the `readFileSync` sink lives in `lib/guides/loader.ts`.
+Neither half is a finding on its own. The join attributes the result to the **callee's** sink line,
+so the controls reported are the ones actually guarding it, and records `param_index` so the red
+team injects into the right argument (`findUser(db, name)` takes the payload second, not first).
+
+Names are joined only when unambiguous project-wide. A missed join is a visible false negative; a
+wrong one is a false positive nobody can trust.
+
+Language is auto-detected from file counts and announced on every run — scanning a TypeScript
+project with the Python parser silently finds nothing, which reads exactly like a clean codebase.
+Override with `--language python|typescript`.
 
 ## What actually gets cheaper
 
@@ -154,8 +180,20 @@ Most commands take `--json` for scripting and `--no-llm` for a fully determinist
 
 ## The 3D dashboard
 
-`spectre viz` serves a Three.js force-directed graph of the *same* property graph the blue team
-queries, so the visualisation costs nothing extra to maintain.
+`spectre viz` renders the *same* property graph the blue team queries, so the visualisation costs
+nothing extra to maintain. Two delivery modes from one page:
+
+```bash
+spectre viz <dir>                              # serve locally, opens a browser
+spectre viz <dir> --standalone out.html        # one self-contained file, no server needed
+```
+
+The standalone build inlines the vendored three.js (r137, MIT) and the scan payload into a single
+~700 KB HTML file that opens by double-clicking — **no server, no network, no CDN**. It survives
+the session and can be archived or shared. `demo/` contains two examples:
+
+- `demo/spectre-vuln-nextapp.html` — 24 recorded attempts (21 exploited, 3 blocked), all replayable
+- `demo/spectre-hephaestus.html` — a real defended codebase: 142 symbols, one examined-and-cleared flow
 
 - **Nodes** are symbols; radius encodes fan-in **and** severity (not colour alone), colour is a
   sequential heat ramp, critical nodes get a halo ring, and the trust boundary is drawn as a

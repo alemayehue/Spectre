@@ -109,7 +109,10 @@ class Judge:
             impact.get("exception") and (impact.get("sql_trace") or impact.get("outbound"))
         ) or (default == Outcome.error and bool(impact.get("observations")))
         if not contradictory or not (self.router and self.router.available("reason")):
-            note = impact.get("exception") or result.error or "no observable impact"
+            # Surface the harness's own error if it reported one: "no observable impact"
+            # is technically true of a crash but hides the actual reason.
+            note = (impact.get("exception") or impact.get("error") or result.error
+                    or "no observable impact")
             return Verdict(default, str(note)[:300], ev)
 
         prompt = ADJUDICATE_PROMPT.format(
@@ -157,18 +160,34 @@ class Judge:
             parts.append(f"error={result.error[:120]}")
         if impact.get("reasons"):
             parts.append("impact=" + "; ".join(str(r) for r in impact["reasons"][:3]))
-        if impact.get("sql_trace"):
-            parts.append("sql=" + " | ".join(str(s)[:120] for s in impact["sql_trace"][:3]))
+
+        def _urls(items) -> list[str]:
+            """The Python harness records {method, url}; the Node harness records bare
+            URL strings. Evidence formatting must not care which."""
+            out = []
+            for o in items[:3]:
+                out.append(str(o.get("url", "")) if isinstance(o, dict) else str(o))
+            return out
+
+        sql = impact.get("sql_trace") or impact.get("records") or []
+        if sql:
+            parts.append("sql=" + " | ".join(str(s)[:150] for s in sql[:3]))
         if impact.get("outbound"):
-            parts.append("outbound=" + ",".join(
-                str(o.get("url", ""))[:80] for o in impact["outbound"][:3]
+            parts.append("outbound=" + ",".join(u[:80] for u in _urls(impact["outbound"])))
+        served = impact.get("served_files") or impact.get("fs_ops") or []
+        if served:
+            parts.append("fs=" + ",".join(
+                (str(s.get("real") or s.get("path", "")) if isinstance(s, dict) else str(s))[:90]
+                for s in served[:3]
             ))
-        if impact.get("served_files"):
-            parts.append("served=" + ",".join(str(s)[:80] for s in impact["served_files"][:3]))
         if impact.get("redirects"):
             parts.append("redirect=" + ",".join(str(s)[:80] for s in impact["redirects"][:3]))
+        if impact.get("child"):
+            parts.append("child=" + ",".join(str(s)[:90] for s in impact["child"][:2]))
         if impact.get("exception"):
             parts.append(f"exception={str(impact['exception'])[:160]}")
+        if impact.get("error") and impact.get("outcome") == "error":
+            parts.append(f"target_error={str(impact['error'])[:160]}")
         if impact.get("observations"):
             parts.append("obs=" + "; ".join(str(o)[:80] for o in impact["observations"][:4]))
         if result.stderr.strip():

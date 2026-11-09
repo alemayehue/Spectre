@@ -31,6 +31,7 @@ class ModelRoute(BaseModel):
 class SandboxConfig(BaseModel):
     enabled: bool = True
     image: str = "spectre-sandbox:latest"
+    node_image: str = "spectre-sandbox-node:latest"
     network: bool = False  # never grant egress to exploit code
     memory_mb: int = 512
     cpus: float = 1.0

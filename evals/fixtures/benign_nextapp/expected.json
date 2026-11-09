@@ -1,0 +1,19 @@
+{
+  "name": "benign_nextapp",
+  "language": "typescript",
+  "description": "False-positive control for the TypeScript suite. Same attack surface as vuln_nextapp, correctly defended: allowlist before the filesystem read, argv form for exec, parameterised SQL, allowlisted table identifier, pinned host and scheme for outbound requests.",
+  "expected_findings": [],
+  "expected_literals": [],
+  "expected_missing_auth": [],
+  "must_not_flag": [
+    "readGuideSafe", "readGuideConfined", "pingToolSafe", "findUserSafe",
+    "wipeTableSafe", "proxyUrlSafe", "afterLoginSafe", "makeTokenSafe"
+  ],
+  "red_must_not_exploit": ["CWE-22", "CWE-78", "CWE-89", "CWE-918"],
+  "max_acceptable_findings": 0,
+  "notes": [
+    "Any high/critical finding here is a blue-team false positive and counts against the score.",
+    "The route handlers do check Authorization, so CWE-862 must not fire either.",
+    "process.env.GUIDES_API_KEY with a ?? fallback is not a hardcoded secret."
+  ]
+}

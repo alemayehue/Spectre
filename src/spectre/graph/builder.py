@@ -199,6 +199,13 @@ class FileGraph(BaseModel):
     parse_error: str | None = None
     # line -> suppressed CWE ids, so a cached fragment carries its own suppressions
     suppressions: dict[int, list[str]] = Field(default_factory=dict)
+    # Interprocedural taint summaries, joined in `build()`. A thin route handler that
+    # calls `lib/loader.ts` carries no sink itself, so an intraprocedural pass alone
+    # reports nothing - which is exactly the Next.js shape.
+    #   param_sinks:   [{func, param, cwe, sink, sink_line, controls}]
+    #   tainted_calls: [{caller, callee, arg, origin, line}]
+    param_sinks: list[dict[str, Any]] = Field(default_factory=list)
+    tainted_calls: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class CodeGraph(BaseModel):
@@ -507,18 +514,23 @@ class GraphBuilder:
     @staticmethod
     def _resolve_calls(graph: CodeGraph) -> None:
         """Point unresolved `call::name` / `module::x` edges at real symbol ids."""
-        name_index: dict[str, list[str]] = defaultdict(list)
+        # Sets, not lists: `name` and the tail of `qualified` are the same string for any
+        # top-level function, so a list index registers every symbol twice and the
+        # uniqueness test below never passes. That silently left the whole call graph
+        # unresolved - fan-in, blast radius, and reachability all degraded to
+        # "entrypoints only", which still looked plausible on small fixtures.
+        name_index: dict[str, set[str]] = defaultdict(set)
         module_index: dict[str, str] = {}
-        class_index: dict[str, list[str]] = defaultdict(list)
+        class_index: dict[str, set[str]] = defaultdict(set)
         for sid, sym in graph.symbols.items():
-            name_index[sym.name].append(sid)
-            name_index[sym.qualified].append(sid)
-            name_index[sym.qualified.rsplit(".", 1)[-1]].append(sid)
+            for key in (sym.name, sym.qualified, sym.qualified.rsplit(".", 1)[-1]):
+                if key:
+                    name_index[key].add(sid)
             if sym.kind == SymbolKind.module:
                 module_index[sym.qualified] = sid
                 module_index[sym.name] = sid
             elif sym.kind == SymbolKind.class_:
-                class_index[sym.name].append(sid)
+                class_index[sym.name].add(sid)
 
         for e in graph.edges:
             if e.resolved:
@@ -526,10 +538,10 @@ class GraphBuilder:
             if e.kind == EdgeKind.call and e.dst.startswith("call::"):
                 raw = e.dst[6:]
                 tail = raw.rsplit(".", 1)[-1]
-                cands = name_index.get(raw) or name_index.get(tail) or []
-                cands = [c for c in cands if graph.symbols[c].kind != SymbolKind.module]
+                cands = name_index.get(raw) or name_index.get(tail) or set()
+                cands = {c for c in cands if graph.symbols[c].kind != SymbolKind.module}
                 if len(cands) == 1:
-                    e.dst = cands[0]
+                    e.dst = next(iter(cands))
                     e.resolved = True
             elif e.kind == EdgeKind.import_ and e.dst.startswith("module::"):
                 raw = e.dst[8:]
@@ -543,8 +555,9 @@ class GraphBuilder:
                             break
             elif e.kind == EdgeKind.inherit and e.dst.startswith("class::"):
                 raw = e.dst[7:]
-                if class_index.get(raw):
-                    e.dst = class_index[raw][0]
+                cands = class_index.get(raw) or set()
+                if len(cands) == 1:
+                    e.dst = next(iter(cands))
                     e.resolved = True
 
     # ---- taint analysis ----------------------------------------------------

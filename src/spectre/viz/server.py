@@ -29,6 +29,13 @@ class _QuietHandler(SimpleHTTPRequestHandler):
 def prepare(serve_dir: Path, data_path: Path) -> Path:
     serve_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ASSET_DIR / "index.html", serve_dir / "index.html")
+    # The page loads three.js from vendor/ rather than a CDN, so it works offline.
+    vendor_dst = serve_dir / "vendor"
+    vendor_dst.mkdir(exist_ok=True)
+    for name in ("three.min.js", "OrbitControls.js"):
+        src = ASSET_DIR / "vendor" / name
+        if src.exists():
+            shutil.copyfile(src, vendor_dst / name)
     dst = serve_dir / "spectre-data.json"
     # The exporter writes straight into the serve directory, so the payload is often
     # already in place; copying it onto itself is an error, not a no-op.

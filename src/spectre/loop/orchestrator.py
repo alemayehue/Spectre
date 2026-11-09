@@ -16,8 +16,9 @@ from ..blue import BlueTeam
 from ..blue.engine import BlueReport
 from ..cache import Cache
 from ..config import Config
-from ..graph import GraphBuilder
+from ..graph import builder_for
 from ..graph.builder import CodeGraph
+from ..graph.ts_builder import TSGraphBuilder
 from ..llm.budget import Budget
 from ..llm.client import Router
 from ..models import Finding
@@ -92,7 +93,10 @@ class Orchestrator:
         ledger: Ledger | None = None,
         cache: Cache | None = None,
         budget: Budget | None = None,
+        language: str | None = None,
     ):
+        self.language = language
+        self.detected_language = language
         self.cfg = cfg
         self.target = target.resolve()
         self.router = router
@@ -113,8 +117,16 @@ class Orchestrator:
 
     # ---- stages ------------------------------------------------------------
     def map(self) -> CodeGraph:
-        builder = GraphBuilder(self.target, self.cache if self.cfg.cache_graph else None)
+        builder = builder_for(
+            self.target, self.cache if self.cfg.cache_graph else None,
+            language=self.language,
+        )
         graph = builder.build()
+        # Remember what was actually chosen so the red team builds the right arsenal and
+        # uses the matching sandbox image, even when the caller left it to detection.
+        self.detected_language = (
+            "typescript" if isinstance(builder, TSGraphBuilder) else "python"
+        )
         self.cache.set_meta("last_graph_stats", graph.stats())
         return graph
 
@@ -128,6 +140,7 @@ class Orchestrator:
         red = RedTeam(
             self.cfg, self.ledger, root=self.target,
             router=self.router, budget=self.budget,
+            language=self.detected_language or self.language,
         )
         return red.attack(findings, graph, round_no=round_no, run_id=run_id)
 

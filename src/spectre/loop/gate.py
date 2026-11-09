@@ -17,7 +17,7 @@ from typing import Any
 from ..blue import BlueTeam
 from ..cache import Cache
 from ..config import Config
-from ..graph import GraphBuilder
+from ..graph import builder_for
 from ..models import Finding, Severity
 
 FIXTURE_ROOT = Path(__file__).resolve().parents[3] / "evals" / "fixtures"
@@ -142,7 +142,11 @@ def score_fixture(
 ) -> tuple[FixtureScore, list[Finding], Any]:
     expected = json.loads((fixture_dir / "expected.json").read_text())
     root = fixture_dir.resolve()
-    graph = GraphBuilder(root, cache).build()
+    # Each fixture declares (or is detected for) its own language: the suite is mixed,
+    # and scoring a TypeScript fixture with the Python parser would report a perfect
+    # recall of zero findings against zero expectations.
+    lang = expected.get("language")
+    graph = builder_for(root, cache, language=lang).build()
     report = BlueTeam(cfg, cache=cache).analyse(graph, root, use_llm=use_llm)
 
     fs = FixtureScore(
@@ -177,8 +181,21 @@ def score_fixture(
     allowed = {(e["symbol"], e["cwe"]) for e in expected.get("expected_findings", [])}
     allowed_literals = {e["cwe"] for e in expected.get("expected_literals", [])}
     allowed_auth = set(expected.get("expected_missing_auth", []))
+    must_not_flag = set(expected.get("must_not_flag", []))
     for f in findings:
         sym = _symbol_name(graph, f.symbol_id)
+        # An explicit "this defended function must stay quiet" assertion is the strictest
+        # false-positive test available: it names the exact control that should have been
+        # recognised, so a miss points straight at the regression.
+        if sym in must_not_flag:
+            fs.false_positives.append({
+                "symbol": sym, "cwe": f.cwe,
+                "problem": f"flagged despite must_not_flag: {f.severity.value} "
+                           f"{f.title[:40]} @L{f.line}",
+            })
+            if f.severity.rank >= Severity.high.rank:
+                fs.critical_or_high += 1
+            continue
         if (sym, f.cwe) in allowed:
             continue
         if f.checker == "literal" and f.cwe in allowed_literals:

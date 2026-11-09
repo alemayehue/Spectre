@@ -677,8 +677,9 @@ def sql_context(slice_: TaintSlice | None, finding: Finding) -> str:
         text = finding.evidence or ""
 
     # Identifier position: interpolation straight after FROM / INTO / UPDATE / JOIN.
+    # Covers Python concatenation and %-formatting, and JS/TS template `${}`.
     if re.search(
-        r"""(?i)\b(?:FROM|INTO|UPDATE|JOIN)\b\s*(?:['"]\s*\+|%s|\{\w*|['"]\s*,)""", text
+        r"""(?i)\b(?:FROM|INTO|UPDATE|JOIN)\b\s*(?:['"]\s*\+|%s|\$\{|\{\w*|['"]\s*,)""", text
     ) or re.search(r"""(?i)\b(?:FROM|INTO|UPDATE|JOIN)\b\s*\{""", text):
         return "identifier"
     # Quoted literal: the interpolation sits inside string quotes.

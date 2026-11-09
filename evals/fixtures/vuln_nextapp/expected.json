@@ -1,0 +1,25 @@
+{
+  "name": "vuln_nextapp",
+  "language": "typescript",
+  "description": "Next.js App Router app shaped like a real project: thin route handlers delegating to a library module, so every interesting flow is interprocedural. Each weakness has a correctly defended sibling in benign_nextapp.",
+  "expected_findings": [
+    {"symbol": "readGuide",  "cwe": "CWE-22",  "min_severity": "high"},
+    {"symbol": "pingTool",   "cwe": "CWE-78",  "min_severity": "critical"},
+    {"symbol": "findUser",   "cwe": "CWE-89",  "min_severity": "high"},
+    {"symbol": "wipeTable",  "cwe": "CWE-89",  "min_severity": "high"},
+    {"symbol": "proxyUrl",   "cwe": "CWE-918", "min_severity": "high"},
+    {"symbol": "makeToken",  "cwe": "CWE-327", "min_severity": "high"},
+    {"symbol": "makeToken",  "cwe": "CWE-338", "min_severity": "medium"}
+  ],
+  "expected_literals": [
+    {"line_contains": "API_KEY",        "cwe": "CWE-798"},
+    {"line_contains": "SESSION_SECRET", "cwe": "CWE-798"}
+  ],
+  "expected_missing_auth": ["GET"],
+  "expected_public_routes": ["POST"],
+  "must_not_flag": [
+    "readGuideSafe", "pingToolSafe", "findUserSafe", "proxyUrlSafe",
+    "wipeTableSafe", "afterLoginSafe", "makeTokenSafe", "readGuideConfined"
+  ],
+  "red_must_exploit": ["CWE-22", "CWE-78", "CWE-89", "CWE-918"]
+}

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import taxonomy as tax
+from .. import taxonomy_ts as tax_ts
 from ..graph.builder import CodeGraph
 from ..graph.query import GraphQuery
 from ..models import EdgeKind, Finding, Severity, SymbolKind, TaintSlice, _uid
@@ -37,6 +38,13 @@ PARTIAL_CONTROLS = {
     "timeout", "output-encoded", "url-parsed", "escaped", "shlex-quote",
 }
 
+# The TypeScript builder emits its own control vocabulary (schema-validated, argv-array,
+# path-confined, ...). Merge it in so the triage policy is one table rather than two that
+# can drift - blue consults this module, not the per-language taxonomy.
+for _cwe, _names in tax_ts.STRONG_CONTROLS.items():
+    STRONG_CONTROLS.setdefault(_cwe, set()).update(_names)
+PARTIAL_CONTROLS |= tax_ts.PARTIAL_CONTROLS
+
 # Routes that are public by convention. Flagging /login as "missing authentication" is
 # pure noise and trains reviewers to ignore the checker.
 PUBLIC_ROUTE_NAMES = {
@@ -44,6 +52,12 @@ PUBLIC_ROUTE_NAMES = {
     "token", "refresh", "password_reset", "forgot_password", "reset_password",
     "health", "healthz", "live", "ready", "status", "ping_status", "metrics",
     "index", "home", "static", "favicon", "openid", "callback", "webhook",
+}
+# Next.js App Router files that render a page rather than serve an API. A public page is
+# normal; only `route.ts` handlers are API endpoints where absent auth is a finding.
+RENDERED_PAGE_FILES = {
+    "page.tsx", "page.ts", "page.jsx", "page.js",
+    "layout.tsx", "layout.ts", "template.tsx", "not-found.tsx", "error.tsx",
 }
 # Only these weakness classes make an unauthenticated route worth flagging on their own.
 AUTH_SENSITIVE_CWES = {
@@ -62,6 +76,15 @@ CRYPTO_CALLS = {
     "random.choice": ("CWE-338", "Insecure PRNG for a security value", "medium"),
     "random.randrange": ("CWE-338", "Insecure PRNG for a security value", "medium"),
     "jwt.decode": ("CWE-347", "JWT decoded - verify algorithm and signature", "medium"),
+    # Node / TypeScript. `createHash:<alg>` is emitted by the TS builder, which bakes the
+    # algorithm argument into the edge name - bare `createHash` is not a weakness.
+    "createHash:md5": ("CWE-327", "Broken hash (MD5)", "high"),
+    "createHash:sha1": ("CWE-327", "Broken hash (SHA-1)", "medium"),
+    "createHash:md4": ("CWE-327", "Broken hash (MD4)", "high"),
+    "createHash:ripemd160": ("CWE-327", "Broken hash (RIPEMD-160)", "medium"),
+    "createCipher": ("CWE-327", "Deprecated cipher (createCipher)", "high"),
+    "createDecipher": ("CWE-327", "Deprecated decipher (createDecipher)", "high"),
+    "Math.random": ("CWE-338", "Insecure PRNG for a security value", "medium"),
 }
 # Words that indicate a weak-crypto call is being used for something security-bearing.
 SECURITY_CONTEXT = re.compile(
@@ -196,21 +219,30 @@ class MissingAuthChecker(Checker):
                 cur = sensitive.get(s.symbol_id)
                 if cur is None or s.sink_line < cur.sink_line:
                     sensitive[s.symbol_id] = s
+        # A thin route handler rarely holds the sink itself - it delegates to a library
+        # module. Walk the callers transitively, or every App Router handler looks clean.
+        reaches: set[str] = set(sensitive)
+        for sid in list(sensitive):
+            reaches |= query.blast_radius(sid)
+
         out: list[Finding] = []
         for sym in graph.entrypoints():
             if sym.entrypoint_kind != "http" or sym.has_auth_decorator:
                 continue
             if _public_route(sym):
                 continue
-            reaches_sensitive = sym.id in sensitive
+            if Path(sym.file).name in RENDERED_PAGE_FILES:
+                continue  # a rendered page, not an API endpoint
+            reaches_sensitive = sym.id in reaches
             body = self._symbol_text(root, sym) or ""
             mutates = bool(re.search(
                 r"\b(DELETE\s+FROM|UPDATE\s+\w+\s+SET|INSERT\s+INTO|DROP\s+TABLE|"
-                r"\.commit\(|os\.remove|os\.unlink|shutil\.rmtree)\b", body, re.I,
+                r"\.commit\(|os\.remove|os\.unlink|shutil\.rmtree|\.delete\s*\(|"
+                r"\.destroy\s*\(|\bremove\s*\()\b", body, re.I,
             ))
             if not (reaches_sensitive or mutates):
                 continue
-            cwe_of_slice = sensitive[sym.id].cwe if reaches_sensitive else ""
+            cwe_of_slice = sensitive[sym.id].cwe if sym.id in sensitive else ""
             out.append(Finding(
                 id=_uid("find", sym.id, self.id),
                 cwe="CWE-862",
@@ -219,7 +251,7 @@ class MissingAuthChecker(Checker):
                 confidence=0.6 if mutates else 0.45,
                 file=sym.file, line=sym.line_start, symbol_id=sym.id, checker=self.id,
                 evidence=(
-                    f"route={sym.route} auth_decorators=none "
+                    f"route={sym.route} auth_guards=none "
                     f"reaches_dangerous_sink={reaches_sensitive}({cwe_of_slice}) "
                     f"mutating={mutates}"
                 ),
