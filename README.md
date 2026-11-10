@@ -180,6 +180,10 @@ Most commands take `--json` for scripting and `--no-llm` for a fully determinist
 
 ## The 3D dashboard
 
+> **New here?** Read [`docs/DEMO_GUIDE.md`](docs/DEMO_GUIDE.md) first — it explains every label,
+> colour, glyph, and result in the demo dashboards, what "exploited" actually requires as evidence,
+> how to read the cost numbers honestly, and the known limitations.
+
 `spectre viz` renders the *same* property graph the blue team queries, so the visualisation costs
 nothing extra to maintain. Two delivery modes from one page:
 
