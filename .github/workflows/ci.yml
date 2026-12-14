@@ -1,0 +1,73 @@
+# Spectre CI
+#
+#   Job 1 "checks"      - lint, fast tests, and the frozen eval gate
+#   Job 2 "integration" - the slow tests that run actual exploits inside Docker
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same ref cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint, tests and eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install the project with dev and Semgrep extras
+        # --locked fails the run if uv.lock is out of date with pyproject.toml
+        run: uv sync --locked --extra dev --extra semgrep
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Fast tests (no Docker)
+        run: uv run pytest --ignore=tests/test_integration.py
+
+      - name: Frozen eval gate
+        # No local model in CI, so Spectre runs fully deterministic.
+        run: uv run spectre eval
+
+  integration:
+    name: Integration tests (real exploits in Docker)
+    runs-on: ubuntu-latest    # GitHub's Ubuntu runners ship with Docker
+    needs: checks
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install the project
+        run: uv sync --locked --extra dev --extra semgrep
+
+      - name: Build the exploit sandbox image
+        run: uv run spectre sandbox build
+
+      - name: Full test suite, including Docker tests
+        # TypeScript exploits run in the node sandbox image, which the tests build on demand.
+        run: uv run pytest

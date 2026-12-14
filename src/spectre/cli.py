@@ -538,6 +538,8 @@ def eval_cmd(
     score = run_eval(cfg, Path(fixture_root) if fixture_root else None)
     if json_out:
         console.print_json(json.dumps(score.as_dict()))
+        if not score.passed:
+            raise typer.Exit(1)
         return
     t = _table(
         "Frozen evaluation",
@@ -559,6 +561,9 @@ def eval_cmd(
         f"[{'bold green' if score.passed else 'bold red'}]{'PASS' if score.passed else 'FAIL'}[/]",
         border_style="green" if score.passed else "red",
     ))
+    # Non-zero on FAIL so CI (and any script) can gate on the frozen eval.
+    if not score.passed:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -828,6 +833,8 @@ def sandbox(action: str = typer.Argument("status", help="status | build")) -> No
         with console.status("building sandbox image"):
             ok, msg = sb.ensure_image()
         console.print(("[green]ok[/green] " if ok else "[red]failed[/red] ") + msg)
+        if not ok:
+            raise typer.Exit(1)
     else:
         err.print("action must be 'status' or 'build'")
         raise typer.Exit(2)
