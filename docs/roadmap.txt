@@ -1,0 +1,234 @@
+The Clean Roadmap
+
+Mission: the invisible senior dev that makes AI code born safe.
+Who it's for: people shipping real apps (payments, user data) with Cursor, Windsurf or Bolt.new, without a security background to audit what the AI wrote.
+
+Legend: ✅ done · ◐ partial · ☐ not started
+
+
+Month 1 — The Horror Show ✅
+
+Goal: one command that makes someone screenshot their terminal and post it.
+
+✅ spectre ready CLI command with Typer
+✅ Gitleaks subprocess integration, JSON output parsed into findings
+✅ Semgrep subprocess with a curated ruleset (p/secrets, p/owasp-top-ten, p/flask)
+✅ Rich-formatted output: file paths, line numbers, source + rule
+✅ Ghost Diff view: before/after with plain-English "why this is dangerous"
+Deliverable: someone runs it on a real Cursor project and finds something real
+
+
+Month 2 — The Fix ◐
+
+Goal: go from "shows problems" to "solves problems safely"
+
+✅ Auto-remediation engine: secrets → .spectre/vault.json, code rewritten to env vars
+✅ .env and .env.example auto-generation, .gitignore update
+✅ spectre undo via pre-fix snapshots
+☐ Encrypt the vault (Fernet via cryptography); it's plain JSON today
+☐ .spectrerules generation (static template tuned to findings)
+☐ Confidence scoring: HIGH fixes silently, MEDIUM pauses and explains
+☐ Git pre-commit hook that blocks secrets in staged files
+Deliverable: a complete spectre ready that a non-technical founder can trust
+
+
+Month 3 — AI Layer L1 (Explanation) + Hardening ◐
+
+Goal: the "wow" demo moment, on top of a remediation flow that's safe to run
+
+✅ Explanation flow: pick a finding, get a plain-English explanation (stubbed)
+☐ Wire the real Claude API in ai.py (claude-haiku-4-5 for cost), streamed output
+☐ Explanation includes: what the vulnerability is, what an attacker does with it,
+  exact prompt to paste into Cursor to fix it
+☐ Basic local SQLite scan history: track findings across runs, show delta
+  ("2 new secrets since last scan")
+
+Open technical items (fix before the demo video):
+☐ Self-scanning loop: Spectre re-scans its own .spectre/ and .env output.
+  .gitleaksignore takes fingerprints, not paths; use a .gitleaks.toml path
+  allowlist and add .spectre/ to Semgrep excludes
+☐ vault.json rewrite bug: the SOURCE_EXTENSIONS filter (.py .js .ts .jsx .tsx)
+  exists but never applies; every flagged file still gets rewritten
+☐ Env var naming: derive from the source variable name (SUPABASE_KEY), not the
+  Gitleaks rule ID (JWT); also stops same-rule secrets colliding
+☐ Undo restores files to the project root instead of their original paths
+☐ JS/TS files get Python rewrites (os.environ.get + import os); use process.env
+☐ Stale /tmp/gitleaks-report.json is reused when a scan fails
+☐ Replace "N minutes from a breach" with something real
+Deliverable: a demo video that converts on X
+
+
+Month 4 — spectre launch + AI Layer L2 (Reasoning)
+
+Goal: catch logic-level vulnerabilities pattern matching can't see
+
+☐ spectre launch command skeleton
+☐ OWASP ZAP subprocess integration in headless mode
+☐ Attack simulation across 5 vectors: auth / access control, IDOR, injection,
+  webhook signatures, CORS
+☐ Plain-English Launch Report generated from ZAP JSON output, Go/No-Go verdict on top
+☐ L2 Reasoning: Claude reads source code and checks intent vs. implementation
+  (missing auth checks, unvalidated webhook sigs, unbounded API loops)
+☐ Design rule: constrain Claude to a checklist of known patterns and have it
+  verify each one against specific code. Narrow and verifiable beats broad and clever.
+☐ osv-scanner for outdated dependencies with known CVEs
+Deliverable: one documented case of catching a real vulnerability before launch
+
+
+Month 5 — AI Layer L3 (Adversarial) + Polish + Public
+
+Goal: something you're proud to put in front of strangers, without leading with the CLI
+
+☐ L3 Adversarial pass: a second, independent Claude pass that role-plays an attacker
+  against what Cursor just shipped, limited to the known-AI-failure checklist
+☐ Web front door: paste a GitHub link, click one button, get the Ghost Diff in the
+  browser. The CLI stays underneath for technical users.
+☐ Landing page at spectre.dev. Lead with fear, not features:
+  "Find out if your app is about to get hacked before you launch it."
+  "We check what Cursor forgot."
+☐ Screen recording: real vibe-coded Stripe app, leaked key found in seconds,
+  what an attacker could have done. The Ghost Diff screenshot is the top-of-funnel asset.
+☐ Textual TUI dashboard replacing pure Rich output
+☐ Spectre-Hardened badge generation (simple signed JSON for now)
+☐ Homebrew tap (brew install spectre-dev/tap/spectre)
+☐ Tone: competent and reassuring, not playful. Smoke detector, not mascot.
+Deliverable: Product Hunt ready, Cursor Discord launch
+
+
+Month 6+ — spectre live + AI Layer L4 (Hallucination Map) + Monetization
+
+Goal: first dollar, and the start of the data moat
+
+☐ spectre live skeleton: leaked-key detection via hash-matching against GitHub/Pastebin
+☐ Stripe fraud detection and anomalous traffic alerts, real-time watch mode
+☐ AI token burn monitoring (threshold alerting on OpenAI/Anthropic usage)
+☐ Weekly Quiet Report via email (Resend API, free tier)
+☐ Stripe billing: Free / $12 Pro / $49 Team
+☐ Air-Gap mode toggle (no outbound except Hallucination Map updates)
+☐ L4 Hallucination Map: every confirmed AI-introduced vulnerability is recorded
+  with which model produced it, in what stack, under what prompt scenario.
+  Neutral third party; model vendors can't publish this without grading their own homework.
+☐ Hallucination Map backend: Supabase, anonymous telemetry opt-in, 24hr update push
+☐ Checklist for L2/L3 grows from real scan data, not security theory
+
+
+Vulnerability Coverage Targets
+
+Start narrow: Python + JavaScript/TypeScript first, expand based on real scan data.
+
+Application code
+  Critical  Broken access control (routes missing auth checks)
+  Critical  SQL injection
+  High      IDOR (change a user_id, see someone else's data)
+  High      Debug mode in prod (Flask/Django debug=True)
+
+Third-party connection points (Spectre's biggest edge)
+  Critical  Stripe webhook without signature verification
+  Critical  Supabase without row-level security
+  High      Unbounded OpenAI/Anthropic API loops, no rate limiting
+  High      Permissive CORS (*)
+
+Auth + secrets (current coverage starts here)
+  Critical  Hardcoded secrets (Gitleaks, covered today)
+  High      Weak JWT secret
+  Medium    No session expiry
+  Medium    Outdated dependencies (osv-scanner)
+
+
+Data Strategy
+
+- Free tier is a loss leader: acquisition cost paid in API credits (Haiku is cents
+  per scan) instead of ads
+- Collect anonymized vulnerability patterns only, with clear disclosure and opt-out.
+  Never store source code or secrets.
+- Every "not actually a problem" dismissal is a labeled example; every missed issue
+  is a Hallucination Map entry
+- Custom model: not until 5000+ verified examples. Even then, a small cheap classifier
+  as a first pass before the Claude reasoning call, not a model replacement.
+
+
+Success Metrics
+
+- Fix rate per finding type (actually fixed, not just detected)
+- Post-launch incident correlation (ignored finding exploited? fixed one stayed clean?)
+- False positive / false negative rate
+- Re-scan frequency (one-time panic button vs. habitual CI gate)
+
+
+Distribution Channels
+
+- Cursor / Windsurf Discord (low effort, exact audience)
+- Build in Public / X (Ghost Diff screenshots)
+- r/SaaS, r/Entrepreneur ("just shipped my first app, am I safe?" posts)
+- Indie Hackers (solopreneurs with revenue, the paying tier)
+- TikTok / YouTube Shorts (medium effort, "I built an app in a weekend" creators)
+
+
+Long-Term Growth Paths (increasing ceiling)
+
+1. Secret scanner CLI: competes with free Gitleaks/GitGuardian, low retention
+2. AI code trust layer: defensible via the Hallucination Map, better retention
+3. AI dev stack security: Cursor → Vercel → Supabase → Stripe handoffs, recurring B2B
+4. Compliance automation: SOC2/GDPR/HIPAA on top of existing codebase knowledge, enterprise ACV
+
+Competitive note: the real risk is another solo builder spotting the same gap,
+not an enterprise vendor going downmarket. Win on distribution and the data moat.
+
+
+Bill of Materials
+Core CLI & TUI
+
+typer — CLI framework
+rich — terminal formatting, Ghost Diff output
+textual — TUI dashboard (Month 5)
+
+Security Sensors
+
+gitleaks — binary, subprocess call, secret detection
+semgrep — pip installable, static analysis
+osv-scanner — binary, subprocess, package CVE checking (Month 4)
+gitpython — pre-commit hook integration (Month 2)
+
+AI Layer
+
+anthropic — Claude API SDK (claude-haiku-4-5) for explanation, reasoning, adversarial passes
+python-dotenv — env var handling in Spectre itself
+
+Data & Storage
+
+sqlite3 — stdlib, scan history and findings
+cryptography — vault encryption (Fernet is fine for v1)
+pydantic — data models for findings, scan results
+
+Dynamic Testing (Month 4)
+
+OWASP ZAP — binary, headless subprocess via zaproxy Python API
+localstack — Docker, isolated sandbox for launch testing
+
+Distribution & Monitoring
+
+packaging + pyproject.toml — proper Python package structure (hatchling)
+httpx — async HTTP for Hallucination Map updates and Watch features
+resend — Weekly Quiet Report emails (Month 6)
+stripe — billing (Month 6)
+
+Infrastructure (Month 6)
+
+Supabase — Hallucination Map backend, free tier
+Cloudflare Workers — CDN for map update distribution
+GitHub Actions — CI/CD, free tier
+
+One-Time Setup
+
+Stripe Atlas — $500, Delaware C-Corp formation
+Apple Developer Program — $99/year, macOS code signing
+spectre.dev domain — ~$15/year
+Fine-tuning — deferred until 5000+ verified examples (see Data Strategy)
+
+
+Next Up
+
+1. Fix the undo path bug and the dead SOURCE_EXTENSIONS filter (both can damage user files)
+2. Fix the self-scanning loop and env var naming
+3. Wire the real Claude API once billing is set up
+4. Record the demo video
