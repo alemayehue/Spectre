@@ -19,7 +19,7 @@ from typing import Any
 from ..graph.builder import CodeGraph
 from ..graph.query import GraphQuery
 from ..loop.ledger import Ledger
-from ..models import Finding
+from ..models import Finding, SymbolKind
 
 DEFAULT_NODE_BUDGET = 400
 
@@ -62,10 +62,31 @@ def _resolve_symbol(graph: CodeGraph, ref: str) -> str:
     return ""
 
 
+def _norm_path(p: str) -> str:
+    return p.replace("\\", "/").removeprefix("./")
+
+
+def _module_index(graph: CodeGraph) -> dict[str, str]:
+    """File path -> id of that file's module symbol."""
+    return {
+        _norm_path(sym.file): sid
+        for sid, sym in graph.symbols.items()
+        if sym.kind == SymbolKind.module
+    }
+
+
 def _resolve_findings(graph: CodeGraph, findings: list[Finding]) -> list[Finding]:
+    """Attach each finding to a graph node.
+
+    A finding with no enclosing symbol (a module-level hardcoded secret, say) falls back
+    to its file's module node, so it still colours a sphere and can be focused.
+    """
+    modules = _module_index(graph)
     out = []
     for f in findings:
         sid = _resolve_symbol(graph, f.symbol_id)
+        if not sid and f.file:
+            sid = modules.get(_norm_path(f.file), "")
         if sid and sid != f.symbol_id:
             f = f.model_copy(update={"symbol_id": sid})
         out.append(f)

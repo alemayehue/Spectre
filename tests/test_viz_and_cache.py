@@ -127,6 +127,25 @@ def test_findings_rebuilt_from_the_ledger_resolve_to_graph_symbols(
     assert bundle.attempts[0]["path"], "attempt had no replay path"
 
 
+def test_file_level_findings_attach_to_their_module_node(vuln_dir, cfg, cache, vuln_graph):
+    """A finding outside any function (a module-level secret) must still colour a node,
+    or it is listed but invisible in the 3D view and its row focuses nothing."""
+
+    graph, _ = vuln_graph
+    mod = next(s for s in graph.symbols.values() if s.kind.value == "module")
+    orphan = Finding(
+        id="f_orphan", cwe="CWE-798", title="Hardcoded secret", severity=Severity.high,
+        confidence=0.75, file=mod.file.replace("/", "\\"), line=1, symbol_id="",
+        checker="test", reachable_from_entrypoint=False,
+    )
+    bundle = build_export(graph, [orphan], Ledger(cfg.ledger_path))
+    row = next(f for f in bundle.findings if f["id"] == "f_orphan")
+    assert row["symbol_id"] == mod.id
+    node = next(n for n in bundle.nodes if n["id"] == mod.id)
+    assert "f_orphan" in node["findings"]
+    assert node["severity"] == Severity.high.rank
+
+
 def test_prepare_does_not_copy_the_bundle_onto_itself(tmp_path):
     """The exporter writes into the serve directory, so prepare must tolerate that."""
     from spectre.viz.server import prepare
