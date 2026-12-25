@@ -328,8 +328,10 @@ Stated plainly, because a demo that hides these is not worth trusting:
 1. **File-level findings attach to no node.** The two hardcoded-secret findings (`loader.ts:16-17`)
    have no enclosing symbol, so they appear in the Findings list but colour no sphere and show in no
    node's inspector — clicking their row does nothing, because there is no node to focus. Eight of the
-   ten findings map to a node; the other two are effectively invisible in the 3D view. They should
-   render against their module node.
+   ten findings map to a node; the other two are effectively invisible in the 3D view. *Fixed in the
+   exporter:* such findings now fall back to their file's module node. The committed
+   `demo/spectre-vuln-nextapp.html` predates the fix and shows the old behaviour until it is
+   regenerated (see §10).
 2. **The 3D rendering was never visually verified by the author.** The JS parses, all assets serve
    200, the inline payload parses, and no CDN references remain — but it was validated structurally,
    not by looking at it. You are the first person to see it.
